@@ -3,7 +3,6 @@ import {
   AlertCircle,
   BedDouble,
   Building2,
-  Calendar,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -587,52 +586,61 @@ export function FloorPlanView({
           className="bg-white border border-slate-200 rounded-2xl overflow-hidden"
         >
           {/* Top Bar: Title + Date Selector + Actions */}
-          <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
+          <div className="px-3.5 sm:px-5 py-3.5 border-b border-slate-100 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-2.5 min-w-0">
               <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-800 flex items-center justify-center shrink-0">
                 <Phone className="w-4 h-4" />
               </div>
-              <div className="min-w-0">
-                <h3 className="text-sm font-bold text-slate-900 truncate">
-                  Lista de llamadas · {isViewingToday ? 'Hoy, ' : ''}
-                  {formatSpanishDate(selectedDate)}
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <h3 className="text-sm font-bold text-slate-900 leading-snug">
+                  <span>Lista de llamadas</span>
+                  <span className="text-slate-400 font-normal mx-1.5">·</span>
+                  <span className="font-semibold text-slate-700 whitespace-nowrap">
+                    {isViewingToday ? 'Hoy, ' : ''}
+                    {formatSpanishDate(selectedDate)}
+                  </span>
                 </h3>
-                <p className="text-xs text-slate-500 font-mono tabular-nums">
-                  {dailyCalls.length === 0
-                    ? 'Sin habitaciones guardadas en esta fecha'
-                    : `${pendingCallsCount} pend. · ${answeredCallsCount} respondieron · ${unansweredCallsCount} no respondieron`}
-                </p>
+                {dailyCalls.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    Sin habitaciones guardadas en esta fecha
+                  </p>
+                ) : (
+                  <p className="text-xs text-slate-500 font-mono tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span className="whitespace-nowrap">{pendingCallsCount} pend.</span>
+                    <span className="text-slate-300" aria-hidden="true">·</span>
+                    <span className="whitespace-nowrap">{answeredCallsCount} sí respondieron</span>
+                    <span className="text-slate-300" aria-hidden="true">·</span>
+                    <span className="whitespace-nowrap">{unansweredCallsCount} no respondieron</span>
+                  </p>
+                )}
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 w-full xl:w-auto xl:shrink-0">
               {/* Date Picker Navigation */}
-              <div className="inline-flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg p-0.5">
+              <div className="inline-flex items-center justify-between gap-1 bg-slate-50 border border-slate-200 rounded-lg p-0.5 w-full sm:w-auto min-w-0">
                 <button
                   type="button"
                   onClick={() => setSelectedDate((d) => shiftIsoDate(d, -1))}
                   aria-label="Ver día anterior"
-                  className="p-1.5 rounded-md text-slate-600 hover:bg-white hover:text-slate-900 cursor-pointer"
+                  className="p-1.5 rounded-md text-slate-600 hover:bg-white hover:text-slate-900 shrink-0 cursor-pointer"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
-                <div className="relative flex items-center">
-                  <Calendar className="w-3.5 h-3.5 text-slate-400 ml-1.5 pointer-events-none" />
-                  <input
-                    type="date"
-                    value={selectedDate}
-                    onChange={(e) => {
-                      if (e.target.value) setSelectedDate(e.target.value);
-                    }}
-                    aria-label="Seleccionar fecha de lista de llamadas"
-                    className="h-8 px-1.5 bg-transparent font-mono text-xs font-semibold text-slate-800 focus:outline-none cursor-pointer"
-                  />
-                </div>
+                <input
+                  type="date"
+                  value={selectedDate}
+                  onChange={(e) => {
+                    if (e.target.value) setSelectedDate(e.target.value);
+                  }}
+                  aria-label="Seleccionar fecha de lista de llamadas"
+                  className="h-8 px-2 bg-transparent font-mono text-xs font-semibold text-slate-800 text-center focus:outline-none min-w-0 cursor-pointer"
+                />
                 <button
                   type="button"
                   onClick={() => setSelectedDate((d) => shiftIsoDate(d, 1))}
                   aria-label="Ver día siguiente"
-                  className="p-1.5 rounded-md text-slate-600 hover:bg-white hover:text-slate-900 cursor-pointer"
+                  className="p-1.5 rounded-md text-slate-600 hover:bg-white hover:text-slate-900 shrink-0 cursor-pointer"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
@@ -711,7 +719,7 @@ export function FloorPlanView({
           ) : (
             <div className="divide-y divide-slate-100">
               {/* Outcome Filter Tabs */}
-              <div className="px-4 sm:px-5 py-2.5 bg-slate-50/70 flex flex-wrap items-center gap-1.5">
+              <div className="px-3.5 sm:px-5 py-2.5 bg-slate-50/70 grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5">
                 {(
                   [
                     { id: 'todas', label: `Todas (${dailyCalls.length})` },
@@ -724,7 +732,7 @@ export function FloorPlanView({
                     key={tab.id}
                     type="button"
                     onClick={() => setCallListFilter(tab.id)}
-                    className={`h-7 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`min-h-[34px] sm:h-7 px-2.5 rounded-lg sm:rounded-md text-[11px] sm:text-xs font-semibold text-center whitespace-nowrap truncate transition-colors cursor-pointer ${
                       callListFilter === tab.id
                         ? 'bg-slate-900 text-white'
                         : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
@@ -864,7 +872,7 @@ export function FloorPlanView({
                     return (
                       <li
                         key={item.id}
-                        className={`px-4 sm:px-5 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3 transition-colors ${
+                        className={`px-3.5 sm:px-5 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 lg:gap-3 min-w-0 transition-colors ${
                           isAnswered
                             ? 'bg-emerald-50/35'
                             : isUnanswered
@@ -872,102 +880,129 @@ export function FloorPlanView({
                               : 'bg-white'
                         }`}
                       >
-                        <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (roomObj) locateRoom(roomObj);
-                            }}
-                            title="Ubicar en el plano"
-                            className={`h-9 min-w-[60px] px-2.5 rounded-lg border font-mono text-sm font-bold tabular-nums shrink-0 transition-colors cursor-pointer ${
-                              isAnswered
-                                ? 'bg-emerald-50 border-emerald-500 text-emerald-900 hover:bg-emerald-100'
-                                : isUnanswered
-                                  ? 'bg-rose-50 border-rose-400 text-rose-900 hover:bg-rose-100'
-                                  : 'bg-teal-700 border-teal-800 text-white hover:bg-teal-800'
-                            }`}
-                          >
-                            {item.roomNumber}
-                          </button>
+                        <div className="flex items-start justify-between gap-2 min-w-0 flex-1">
+                          <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (roomObj) locateRoom(roomObj);
+                              }}
+                              title="Ubicar en el plano"
+                              className={`h-9 min-w-[58px] px-2.5 rounded-lg border font-mono text-sm font-bold tabular-nums shrink-0 transition-colors cursor-pointer ${
+                                isAnswered
+                                  ? 'bg-emerald-50 border-emerald-500 text-emerald-900 hover:bg-emerald-100'
+                                  : isUnanswered
+                                    ? 'bg-rose-50 border-rose-400 text-rose-900 hover:bg-rose-100'
+                                    : 'bg-teal-700 border-teal-800 text-white hover:bg-teal-800'
+                              }`}
+                            >
+                              {item.roomNumber}
+                            </button>
 
-                          <div className="min-w-0 space-y-0.5">
-                            <p className="text-xs font-semibold text-slate-900 truncate">
-                              {roomObj
-                                ? `${hotelName} · ${roomObj.edificio} · Piso ${roomObj.piso} · ${roomObj.vista}`
-                                : `Habitación ${item.roomNumber}`}
-                            </p>
-                            {item.nota ? (
-                              <p className="text-xs text-slate-600">{item.nota}</p>
-                            ) : (
-                              <p className="text-[11px] text-slate-400">Sin nota</p>
-                            )}
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <p className="text-xs font-semibold text-slate-900 leading-snug lg:truncate">
+                                {roomObj
+                                  ? `${hotelName} · ${roomObj.edificio} · Piso ${roomObj.piso} · ${roomObj.vista}`
+                                  : `Habitación ${item.roomNumber}`}
+                              </p>
+                              {item.nota ? (
+                                <p className="text-xs text-slate-600 break-words">{item.nota}</p>
+                              ) : (
+                                <p className="text-[11px] text-slate-400">Sin nota</p>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Mobile quick edit/delete pinned cleanly beside room header */}
+                          <div className="flex items-center gap-0.5 shrink-0 -mr-1.5 -mt-0.5 lg:hidden">
+                            <button
+                              type="button"
+                              onClick={() => startEditCall(item)}
+                              aria-label={`Editar llamada de habitación ${item.roomNumber}`}
+                              title="Editar"
+                              className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteCall(item)}
+                              aria-label={`Quitar habitación ${item.roomNumber} de la lista`}
+                              title="Eliminar"
+                              className="p-2 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                        <div className="flex items-center gap-1.5 w-full lg:w-auto lg:shrink-0 min-w-0">
                           {/* Outcome Segmented Controls */}
                           <div
-                            className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200"
+                            className="grid grid-cols-3 lg:inline-flex w-full lg:w-auto p-1 bg-slate-100 rounded-lg border border-slate-200 gap-1 min-w-0"
                             role="group"
                             aria-label={`Resultado de llamada habitación ${item.roomNumber}`}
                           >
                             <button
                               type="button"
                               onClick={() => void handleSetCallStatus(item, 'pendiente')}
-                              className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                              className={`inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 min-h-[44px] sm:min-h-[34px] lg:h-8 px-1 sm:px-2.5 py-1 sm:py-0 rounded-md text-[11px] sm:text-xs font-semibold leading-tight text-center transition-colors min-w-0 cursor-pointer ${
                                 item.estado === 'pendiente'
                                   ? 'bg-teal-700 text-white shadow-xs'
                                   : 'text-slate-600 hover:text-slate-900'
                               }`}
                             >
-                              <Phone className="w-3 h-3" />
-                              Pendiente
+                              <Phone className="w-3.5 h-3.5 sm:w-3 sm:h-3 shrink-0" />
+                              <span className="max-w-full whitespace-nowrap">Pendiente</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => void handleSetCallStatus(item, 'respondio')}
-                              className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                              className={`inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 min-h-[44px] sm:min-h-[34px] lg:h-8 px-1 sm:px-2.5 py-1 sm:py-0 rounded-md text-[11px] sm:text-xs font-semibold leading-tight text-center transition-colors min-w-0 cursor-pointer ${
                                 isAnswered
                                   ? 'bg-emerald-600 text-white shadow-xs'
                                   : 'text-slate-600 hover:text-emerald-800'
                               }`}
                             >
-                              <Check className="w-3 h-3" />
-                              Sí respondió
+                              <Check className="w-3.5 h-3.5 sm:w-3 sm:h-3 shrink-0" />
+                              <span className="max-w-full whitespace-nowrap">Sí respondió</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => void handleSetCallStatus(item, 'no_respondio')}
-                              className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                              className={`inline-flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 min-h-[44px] sm:min-h-[34px] lg:h-8 px-1 sm:px-2.5 py-1 sm:py-0 rounded-md text-[11px] sm:text-xs font-semibold leading-tight text-center transition-colors min-w-0 cursor-pointer ${
                                 isUnanswered
                                   ? 'bg-rose-600 text-white shadow-xs'
                                   : 'text-slate-600 hover:text-rose-800'
                               }`}
                             >
-                              <PhoneOff className="w-3 h-3" />
-                              No respondió
+                              <PhoneOff className="w-3.5 h-3.5 sm:w-3 sm:h-3 shrink-0" />
+                              <span className="max-w-full whitespace-nowrap">No respondió</span>
                             </button>
                           </div>
 
-                          <button
-                            type="button"
-                            onClick={() => startEditCall(item)}
-                            aria-label={`Editar llamada de habitación ${item.roomNumber}`}
-                            title="Editar"
-                            className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
+                          {/* Desktop inline edit/delete */}
+                          <div className="hidden lg:flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => startEditCall(item)}
+                              aria-label={`Editar llamada de habitación ${item.roomNumber}`}
+                              title="Editar"
+                              className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
 
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteCall(item)}
-                            aria-label={`Quitar habitación ${item.roomNumber} de la lista`}
-                            title="Eliminar"
-                            className="p-2 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteCall(item)}
+                              aria-label={`Quitar habitación ${item.roomNumber} de la lista`}
+                              title="Eliminar"
+                              className="p-2 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
                       </li>
                     );

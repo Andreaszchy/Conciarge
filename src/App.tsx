@@ -857,7 +857,7 @@ function AppContent() {
         </header>
 
         {/* Viewport Body */}
-        <main className="flex-1 p-4 pb-24 sm:p-8 sm:pb-24 lg:pb-8 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 min-w-0 p-4 pb-24 sm:p-8 sm:pb-24 lg:pb-8 max-w-[1440px] w-full mx-auto">
           {activeSection === 'home' ? (
             <GeneralDashboardView
               userName={user.displayName}
