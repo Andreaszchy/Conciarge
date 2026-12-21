@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { useHotelOps } from '../context/HotelOpsContext';
 import {
-  findRoomSectionId,
+  findRoomSection,
   FLOOR_PLAN_SECTIONS,
   type FloorPlanSection,
 } from '../data/floorPlanLayouts';
@@ -319,9 +319,9 @@ export function FloorPlanView({
   }, [rooms, roomSearchQuery]);
 
   const locateRoom = (room: Room) => {
-    setSelectedHotelId(room.hotelId);
-    const sectionId = findRoomSectionId(room.numero);
-    setSelectedSectionId(sectionId ?? 'all');
+    const section = findRoomSection(room.numero);
+    setSelectedHotelId(section?.hotelId ?? room.hotelId);
+    setSelectedSectionId(section?.id ?? 'all');
     setSelectedEdificio(room.edificio);
     setSelectedPiso(String(room.piso));
     setLocatedRoomId(room.id);

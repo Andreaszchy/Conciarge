@@ -201,39 +201,6 @@ function buildTorreMoroAlbercaMoroRows(): FloorPlanRow[] {
 export const FLOOR_PLAN_SECTIONS: FloorPlanSection[] = [
   // ===================== CASTILLA =====================
   {
-    id: 'torre-castilla',
-    hotelId: 'castilla',
-    shortLabel: 'Torre Castilla',
-    edificio: 'Torre Castilla',
-    title: 'Torre Castilla · Vista Alberca Castilla',
-    showFloorLabels: true,
-    wings: [
-      {
-        id: 'tc-alberca-castilla',
-        title: 'Vista Alberca Castilla',
-        columns: 16,
-        rows: buildTorreCastillaRows(),
-      },
-    ],
-  },
-  {
-    id: 'ampliacion-castilla',
-    hotelId: 'castilla',
-    shortLabel: 'Ampliación Castilla',
-    edificio: 'Ampliación Castilla',
-    title: 'Ampliación Castilla · Vista Alberca El Moro',
-    footnote: 'E = Escaleras',
-    showFloorLabels: true,
-    wings: [
-      {
-        id: 'ac-alberca-moro',
-        title: 'Vista Alberca El Moro',
-        columns: 16,
-        rows: buildAmpliacionCastillaRows(),
-      },
-    ],
-  },
-  {
     id: 'lateral-b',
     hotelId: 'castilla',
     shortLabel: 'Lateral B',
@@ -285,69 +252,6 @@ export const FLOOR_PLAN_SECTIONS: FloorPlanSection[] = [
     ],
   },
   {
-    id: 'lateral-c-moro',
-    hotelId: 'castilla',
-    shortLabel: 'Lateral C · Moro',
-    edificio: 'Lateral C',
-    title: 'Lateral "C" · Vista Alberca Moro',
-    footnote: 'E = Escaleras',
-    showFloorLabels: true,
-    wings: [
-      {
-        id: 'lc-alberca-moro',
-        title: 'Vista Alberca Moro',
-        columns: 11,
-        rows: [
-          {
-            piso: 4,
-            cells: padRow([
-              '4073', '4075', '4077', '4079', '4081', '4083', '4085', '4087', 'E', '4100', '4099',
-            ]),
-          },
-          {
-            piso: 3,
-            cells: padRow([
-              '3073', '3075', '3077', '3079', '3081', '3083', '3085', '3087', 'E', '3104', '3103',
-            ]),
-          },
-          {
-            piso: 2,
-            cells: padRow([
-              '2067', '2069', '2071', '2073', '2075', '2077', '2079', '2083', 'E', '2097', '2096',
-            ]),
-          },
-          {
-            piso: 1,
-            cells: padRow([
-              '1065', '1067', '1069', '1071', '1073', '1075', '1077', '1079', 'E', '1094', '1093',
-            ]),
-          },
-        ],
-      },
-    ],
-  },
-  {
-    id: 'lateral-c-playa',
-    hotelId: 'castilla',
-    shortLabel: 'Lateral C · Playa',
-    edificio: 'Lateral C',
-    title: 'Lateral "C" · Nivel Playa',
-    showFloorLabels: true,
-    wings: [
-      {
-        id: 'lc-nivel-playa',
-        title: 'Nivel Playa',
-        columns: 7,
-        rows: [
-          { piso: 4, cells: padRow([null, null, null, null, '4098', '4097', '4096']) },
-          { piso: 3, cells: padRow(['3102', '3101', '3100', '3099', '3098', '3097', '3096']) },
-          { piso: 2, cells: padRow(['2095', '2094', '2093', '2092', '2091', '2090', '2089']) },
-          { piso: 1, cells: padRow(['1092', '1091', '1090', '1089', '1088', '1087', '1086']) },
-        ],
-      },
-    ],
-  },
-  {
     id: 'lateral-c-castilla',
     hotelId: 'castilla',
     shortLabel: 'Lateral C · Castilla',
@@ -393,33 +297,149 @@ export const FLOOR_PLAN_SECTIONS: FloorPlanSection[] = [
       },
     ],
   },
-
-  // ===================== EL MORO =====================
   {
-    id: 'torre-el-moro',
-    hotelId: 'moro',
-    shortLabel: 'Torre El Moro',
-    edificio: 'Torre El Moro',
-    title: 'Torre El Moro',
+    id: 'torre-castilla',
+    hotelId: 'castilla',
+    shortLabel: 'Torre Castilla',
+    edificio: 'Torre Castilla',
+    title: 'Torre Castilla · Vista Alberca Castilla',
     showFloorLabels: true,
     wings: [
       {
-        id: 'tm-gruta',
-        title: 'Vista Alberca Gruta',
-        columns: 6,
-        rows: buildTorreMoroGrutaRows(),
+        id: 'tc-alberca-castilla',
+        title: 'Vista Alberca Castilla',
+        columns: 16,
+        rows: buildTorreCastillaRows(),
       },
+    ],
+  },
+  {
+    id: 'lateral-c-playa',
+    hotelId: 'castilla',
+    shortLabel: 'Lateral C · Playa',
+    edificio: 'Lateral C',
+    title: 'Lateral "C" · Nivel Playa',
+    showFloorLabels: true,
+    wings: [
+      {
+        id: 'lc-nivel-playa',
+        title: 'Nivel Playa',
+        columns: 7,
+        rows: [
+          { piso: 4, cells: padRow([null, null, null, null, '4098', '4097', '4096']) },
+          { piso: 3, cells: padRow(['3102', '3101', '3100', '3099', '3098', '3097', '3096']) },
+          { piso: 2, cells: padRow(['2095', '2094', '2093', '2092', '2091', '2090', '2089']) },
+          { piso: 1, cells: padRow(['1092', '1091', '1090', '1089', '1088', '1087', '1086']) },
+        ],
+      },
+    ],
+  },
+
+  // ===================== EL MORO =====================
+  {
+    id: 'lateral-c-moro',
+    hotelId: 'moro',
+    shortLabel: 'Lateral C · Moro',
+    edificio: 'Lateral C',
+    title: 'Lateral "C" (Castilla) · Vista Alberca Moro',
+    footnote: 'E = Escaleras',
+    showFloorLabels: true,
+    wings: [
+      {
+        id: 'lc-alberca-moro',
+        title: 'Vista Alberca Moro',
+        columns: 11,
+        rows: [
+          {
+            piso: 4,
+            cells: padRow([
+              '4073', '4075', '4077', '4079', '4081', '4083', '4085', '4087', 'E', '4100', '4099',
+            ]),
+          },
+          {
+            piso: 3,
+            cells: padRow([
+              '3073', '3075', '3077', '3079', '3081', '3083', '3085', '3087', 'E', '3104', '3103',
+            ]),
+          },
+          {
+            piso: 2,
+            cells: padRow([
+              '2067', '2069', '2071', '2073', '2075', '2077', '2079', '2083', 'E', '2097', '2096',
+            ]),
+          },
+          {
+            piso: 1,
+            cells: padRow([
+              '1065', '1067', '1069', '1071', '1073', '1075', '1077', '1079', 'E', '1094', '1093',
+            ]),
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'ampliacion-castilla',
+    hotelId: 'moro',
+    shortLabel: 'Ampliación Castilla',
+    edificio: 'Ampliación Castilla',
+    title: 'Ampliación Castilla · Vista Alberca Moro',
+    footnote: 'E = Escaleras',
+    showFloorLabels: true,
+    wings: [
+      {
+        id: 'ac-alberca-moro',
+        title: 'Vista Alberca El Moro',
+        columns: 16,
+        rows: buildAmpliacionCastillaRows(),
+      },
+    ],
+  },
+  {
+    id: 'torre-el-moro-moro',
+    hotelId: 'moro',
+    shortLabel: 'Torre Moro · Moro',
+    edificio: 'Torre El Moro',
+    title: 'Torre El Moro · Vista Alberca Moro',
+    showFloorLabels: true,
+    wings: [
+      {
+        id: 'tm-moro',
+        title: 'Vista Alberca Moro',
+        columns: 5,
+        rows: buildTorreMoroAlbercaMoroRows(),
+      },
+    ],
+  },
+  {
+    id: 'torre-el-moro-concha',
+    hotelId: 'moro',
+    shortLabel: 'Torre Moro · Concha',
+    edificio: 'Torre El Moro',
+    title: 'Torre El Moro · Vista La Concha',
+    showFloorLabels: true,
+    wings: [
       {
         id: 'tm-concha',
         title: 'Vista La Concha',
         columns: 2,
         rows: buildTorreMoroConchaRows(),
       },
+    ],
+  },
+  {
+    id: 'torre-el-moro-gruta',
+    hotelId: 'moro',
+    shortLabel: 'Torre Moro · Gruta',
+    edificio: 'Torre El Moro',
+    title: 'Torre El Moro · Vista Alberca La Gruta',
+    showFloorLabels: true,
+    wings: [
       {
-        id: 'tm-moro',
-        title: 'Vista Alberca Moro',
-        columns: 5,
-        rows: buildTorreMoroAlbercaMoroRows(),
+        id: 'tm-gruta',
+        title: 'Vista Alberca La Gruta',
+        columns: 6,
+        rows: buildTorreMoroGrutaRows(),
       },
     ],
   },
@@ -441,16 +461,20 @@ export const FLOOR_PLAN_SECTIONS: FloorPlanSection[] = [
   },
 ];
 
-export function findRoomSectionId(roomNumero: string): string | null {
+export function findRoomSection(roomNumero: string): FloorPlanSection | null {
   const normalized = formatRoomNumber(roomNumero).toLowerCase();
   for (const section of FLOOR_PLAN_SECTIONS) {
     for (const wing of section.wings) {
       for (const row of wing.rows) {
         if (row.cells.some((c) => c !== null && c !== 'E' && c.toLowerCase() === normalized)) {
-          return section.id;
+          return section;
         }
       }
     }
   }
   return null;
+}
+
+export function findRoomSectionId(roomNumero: string): string | null {
+  return findRoomSection(roomNumero)?.id ?? null;
 }
