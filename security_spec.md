@@ -6,6 +6,8 @@
 3. **Anonymous/Optional-Info Guest Submission**: Unauthenticated or authenticated guests may `create` a response in `/surveys/{surveyId}/responses/{responseId}` ONLY if the parent survey exists and has `status == 'active'`, AND `surveyOwnerId` strictly matches the parent survey's `ownerId`.
 4. **PII Isolation on Responses**: Because responses may contain optional `guestEmail` and `guestName`, `get`, `list`, and `delete` on `/surveys/{surveyId}/responses/{responseId}` are strictly restricted to the survey owner (`resource.data.surveyOwnerId == request.auth.uid`). Responses are immutable (`update: false`).
 5. **AI Analysis Ownership**: Automated opinion analyses in `/surveys/{surveyId}/analyses/{analysisId}` can only be created, read, listed, or deleted by the verified parent survey owner (`surveyOwnerId == request.auth.uid`).
+6. **Guest Request Ownership & Validation**: Operational guest requests in `/guestRequests/{requestId}` can only be read, listed, created, updated, or deleted by their verified `ownerId == request.auth.uid`. `ownerId` and `createdAt` are immutable after creation; `roomId`, `tipo`, `descripcion`, and `estado` follow strict schema, regex, enum, and size checks.
+7. **Daily Call Item Ownership & Day-Scoped Validation**: Daily call items in `/dailyCallItems/{callId}` can only be read, listed, created, updated, or deleted by their verified `ownerId == request.auth.uid`. `ownerId` and `createdAt` are immutable after creation; `roomId`, `roomNumber`, `fecha` (`YYYY-MM-DD`), `estado` (`pendiente`/`respondio`/`no_respondio`/legacy `realizada`), and `nota` (≤ 300 chars) are strictly validated on create and update.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Identity Spoofing (Survey Create)**: Authenticated user A tries to create a survey with `ownerId: "user-B"`. -> MUST FAIL.
@@ -20,3 +22,7 @@
 10. **PII Leak via Response Read**: Unauthenticated guest or User B attempts `get` or `list` on User A's `/surveys/{surveyId}/responses`. -> MUST FAIL.
 11. **Oversized Denial-of-Wallet Payload**: Guest submits a 10,000-character `openComment` or 50-question array. -> MUST FAIL via `.size()` caps.
 12. **Blanket Survey Enumeration**: Unauthenticated guest or User B attempts `list` on `/surveys` without matching `ownerId == request.auth.uid`. -> MUST FAIL.
+13. **Guest Request Identity Spoofing / Cross-User Read**: User A attempts to create a `guestRequests` doc with `ownerId: "user-B"`, or read/update/delete User B's guest requests. -> MUST FAIL.
+14. **Guest Request Invalid Enum / Shadow Field / Oversized Description**: Payload injects `tipo: "invalid"`, `extraField: true`, or `descripcion` > 1000 chars. -> MUST FAIL.
+15. **Daily Call Identity Spoofing / Cross-User Access**: User A attempts to create a `dailyCallItems` doc with `ownerId: "user-B"`, or read/update/delete User B's daily call list. -> MUST FAIL.
+16. **Daily Call Invalid Status / Date / Shadow Field / Oversized Note**: Payload attempts invalid `estado`, malformed `fecha`, shadow field, or `nota` > 300 chars, or alters `ownerId`/`createdAt`. -> MUST FAIL.

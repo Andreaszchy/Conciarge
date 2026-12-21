@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   BedDouble,
   CheckCircle2,
   ChevronLeft,
@@ -18,7 +19,6 @@ import { useHotelOps } from '../context/HotelOpsContext';
 import type { CsvImportResult, Room, RoomInput, RoomStatus } from '../types/hotelOps';
 import {
   compareRoomNumbers,
-  getShortCamaristaName,
   ROOM_STATUS_META,
   ROOM_STATUS_ORDER,
 } from '../types/hotelOps';
@@ -42,8 +42,6 @@ export function RoomCatalogView() {
     error,
     reload,
     hotelById,
-    camaristaById,
-    assignmentByRoomId,
     createRoom,
     updateRoom,
     deleteRoom,
@@ -57,7 +55,6 @@ export function RoomCatalogView() {
   const [edificioFilter, setEdificioFilter] = useState<string>('all');
   const [pisoFilter, setPisoFilter] = useState<string>('all');
   const [vistaFilter, setVistaFilter] = useState<string>('all');
-  const [estadoFilter, setEstadoFilter] = useState<'all' | RoomStatus>('all');
   const [page, setPage] = useState(1);
 
   // Modal & inline delete state
@@ -80,7 +77,7 @@ export function RoomCatalogView() {
   const [importFeedback, setImportFeedback] = useState<CsvImportResult | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
 
-  // Per-hotel room counts vs totalRooms
+  // Per-hotel room counts vs official totalRooms
   const hotelCounters = useMemo(() => {
     const countMap = new Map<string, number>();
     for (const r of rooms) {
@@ -88,10 +85,19 @@ export function RoomCatalogView() {
     }
     return hotels.map((hotel) => {
       const loaded = countMap.get(hotel.id) ?? 0;
-      const pct = hotel.totalRooms > 0 ? Math.min(100, Math.round((loaded / hotel.totalRooms) * 100)) : 0;
-      return { hotel, loaded, pct };
+      const excess = Math.max(0, loaded - hotel.totalRooms);
+      const isOver = excess > 0;
+      const rawPct = hotel.totalRooms > 0 ? Math.round((loaded / hotel.totalRooms) * 100) : 0;
+      const barPct = Math.min(100, rawPct);
+      return { hotel, loaded, excess, isOver, rawPct, barPct };
     });
   }, [hotels, rooms]);
+
+  const totalOfficialRooms = useMemo(
+    () => hotels.reduce((sum, h) => sum + h.totalRooms, 0),
+    [hotels]
+  );
+  const totalOverCapacity = Math.max(0, rooms.length - totalOfficialRooms);
 
   // Cascading filter options
   const roomsForHotel = useMemo(
@@ -145,7 +151,6 @@ export function RoomCatalogView() {
         if (edificioFilter !== 'all' && r.edificio !== edificioFilter) return false;
         if (pisoFilter !== 'all' && String(r.piso) !== pisoFilter) return false;
         if (vistaFilter !== 'all' && r.vista !== vistaFilter) return false;
-        if (estadoFilter !== 'all' && r.estado !== estadoFilter) return false;
         if (query && !r.numero.toLowerCase().includes(query)) return false;
         return true;
       })
@@ -155,7 +160,7 @@ export function RoomCatalogView() {
         if (a.piso !== b.piso) return a.piso - b.piso;
         return compareRoomNumbers(a.numero, b.numero);
       });
-  }, [rooms, hotelFilter, edificioFilter, pisoFilter, vistaFilter, estadoFilter, searchNumber]);
+  }, [rooms, hotelFilter, edificioFilter, pisoFilter, vistaFilter, searchNumber]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRooms.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -169,8 +174,7 @@ export function RoomCatalogView() {
     hotelFilter !== 'all' ||
     edificioFilter !== 'all' ||
     pisoFilter !== 'all' ||
-    vistaFilter !== 'all' ||
-    estadoFilter !== 'all';
+    vistaFilter !== 'all';
 
   const resetFilters = () => {
     setSearchNumber('');
@@ -178,7 +182,6 @@ export function RoomCatalogView() {
     setEdificioFilter('all');
     setPisoFilter('all');
     setVistaFilter('all');
-    setEstadoFilter('all');
     setPage(1);
   };
 
@@ -318,8 +321,8 @@ export function RoomCatalogView() {
   if (loading) {
     return (
       <div className="space-y-6 animate-pulse">
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          {[1, 2, 3, 4].map((i) => (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {[1, 2].map((i) => (
             <div key={i} className="h-24 bg-white border border-slate-200 rounded-xl" />
           ))}
         </div>
@@ -444,40 +447,75 @@ export function RoomCatalogView() {
         </div>
       )}
 
-      {/* Hotel Counters Strip: Loaded vs TotalRooms */}
-      <section aria-label="Contadores por hotel">
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          {hotelCounters.map(({ hotel, loaded, pct }) => {
+      {/* Hotel Counters Strip: Loaded vs Official TotalRooms */}
+      <section aria-label="Contadores por hotel" className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+          <span className="font-semibold text-slate-700">
+            Habitaciones cargadas vs capacidad oficial
+          </span>
+          <span className="font-mono tabular-nums font-medium text-slate-700">
+            Complejo: {rooms.length} / {totalOfficialRooms} hab.
+            {totalOverCapacity > 0 && (
+              <span className="ml-2 text-amber-800 font-semibold">
+                (+{totalOverCapacity} sobre total)
+              </span>
+            )}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {hotelCounters.map(({ hotel, loaded, excess, isOver, rawPct, barPct }) => {
             const isSelected = hotelFilter === hotel.id;
             return (
               <button
                 key={hotel.id}
                 type="button"
                 onClick={() => handleHotelChange(isSelected ? 'all' : hotel.id)}
-                className={`text-left bg-white border rounded-xl p-4 transition-colors cursor-pointer space-y-3 ${
+                className={`text-left bg-white border rounded-xl p-4 transition-colors cursor-pointer space-y-2.5 ${
                   isSelected
                     ? 'border-teal-700 ring-1 ring-teal-700 bg-teal-50/30'
-                    : 'border-slate-200 hover:border-slate-300'
+                    : isOver
+                      ? 'border-amber-300 hover:border-amber-400 bg-amber-50/20'
+                      : 'border-slate-200 hover:border-slate-300'
                 }`}
               >
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="text-sm font-bold text-slate-900">{hotel.nombre}</span>
-                  <span className="font-mono text-xs tabular-nums text-slate-500">{pct}%</span>
+                  <span
+                    className={`font-mono text-xs tabular-nums font-semibold ${
+                      isOver ? 'text-amber-700' : 'text-slate-500'
+                    }`}
+                  >
+                    {rawPct}%
+                  </span>
                 </div>
 
                 <div className="flex items-baseline gap-1.5 font-mono tabular-nums">
                   <span className="text-2xl font-bold text-slate-900">{loaded}</span>
-                  <span className="text-xs text-slate-500">/ {hotel.totalRooms} habitaciones</span>
+                  <span className="text-sm font-medium text-slate-500">/ {hotel.totalRooms}</span>
                 </div>
 
                 <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
                   <div
                     className={`h-full rounded-full transition-all ${
-                      loaded === 0 ? 'bg-slate-300' : 'bg-teal-700'
+                      loaded === 0
+                        ? 'bg-slate-300'
+                        : isOver
+                          ? 'bg-amber-500'
+                          : 'bg-teal-700'
                     }`}
-                    style={{ width: `${pct}%` }}
+                    style={{ width: `${barPct}%` }}
                   />
                 </div>
+
+                {isOver && (
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-amber-800 pt-0.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span className="tabular-nums">
+                      Excede por +{excess} {excess === 1 ? 'hab.' : 'hab.'}
+                    </span>
+                  </div>
+                )}
               </button>
             );
           })}
@@ -486,7 +524,7 @@ export function RoomCatalogView() {
 
       {/* Filters Toolbar */}
       <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           {/* Search by number */}
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -571,24 +609,6 @@ export function RoomCatalogView() {
               </option>
             ))}
           </select>
-
-          {/* Estado */}
-          <select
-            value={estadoFilter}
-            onChange={(e) => {
-              setEstadoFilter(e.target.value as 'all' | RoomStatus);
-              setPage(1);
-            }}
-            aria-label="Filtrar por estado"
-            className="w-full h-10 px-3 text-sm bg-white border border-slate-200 rounded-lg text-slate-800 focus:border-teal-700 focus:outline-none"
-          >
-            <option value="all">Todos los estados</option>
-            {ROOM_STATUS_ORDER.map((status) => (
-              <option key={status} value={status}>
-                {ROOM_STATUS_META[status].label}
-              </option>
-            ))}
-          </select>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-slate-500">
@@ -669,17 +689,12 @@ export function RoomCatalogView() {
                   <th className="py-3 px-4">Edificio</th>
                   <th className="py-3 px-4">Piso</th>
                   <th className="py-3 px-4">Vista</th>
-                  <th className="py-3 px-4">Estado</th>
-                  <th className="py-3 px-4 hidden md:table-cell">Camarista</th>
                   <th className="py-3 px-4 text-right">Acciones</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {paginatedRooms.map((room) => {
                   const hotelName = hotelById.get(room.hotelId)?.nombre ?? room.hotelId;
-                  const meta = ROOM_STATUS_META[room.estado];
-                  const assignedCamId = assignmentByRoomId.get(room.id);
-                  const assignedCam = assignedCamId ? camaristaById.get(assignedCamId) : null;
 
                   return (
                     <tr key={room.id} className="hover:bg-slate-50/70 transition-colors">
@@ -692,15 +707,6 @@ export function RoomCatalogView() {
                         P{room.piso}
                       </td>
                       <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{room.vista}</td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <span className={`inline-flex items-center gap-2 text-xs font-semibold ${meta.textClass}`}>
-                          <span className={`w-2 h-2 rounded-full shrink-0 ${meta.swatchClass}`} />
-                          {meta.label}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-xs text-slate-600 hidden md:table-cell whitespace-nowrap">
-                        {assignedCam ? getShortCamaristaName(assignedCam.nombre) : 'Sin asignar'}
-                      </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         {confirmDeleteId === room.id ? (
                           <div className="inline-flex items-center gap-1.5">

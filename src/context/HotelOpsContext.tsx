@@ -1,19 +1,35 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import { auth } from '../firebase';
+import {
+  createGuestRequestDoc,
+  deleteGuestRequestDoc,
+  subscribeToOwnerGuestRequests,
+  updateGuestRequestDoc,
+} from '../services/guestRequestService';
 import { hotelOpsRepository } from '../services/hotelOpsRepository';
 import type {
   Camarista,
+  CreateRestaurantReservationInput,
   CreateStayInput,
   CsvImportResult,
   Estancia,
+  GuestPlanType,
   GuestRequest,
   GuestRequestInput,
   GuestRequestStatus,
+  GuestRequestUpdateInput,
   Hotel,
   HotelOpsSnapshot,
   Huesped,
   MaintenanceTicket,
   MaintenanceTicketInput,
   OpsAlert,
+  RestaurantConfig,
+  RestaurantDailyOverride,
+  RestaurantReservation,
+  RestaurantReservationRules,
+  RestaurantReservationStatus,
   Room,
   RoomAssignment,
   RoomInput,
@@ -21,6 +37,7 @@ import type {
   RoomStatusHistoryEntry,
   RoomSurveyResponse,
   RoomSurveySubmissionInput,
+  UpdateRestaurantReservationInput,
 } from '../types/hotelOps';
 
 interface HotelOpsContextValue {
@@ -37,12 +54,17 @@ interface HotelOpsContextValue {
   solicitudes: GuestRequest[];
   alerts: OpsAlert[];
   unreadAlerts: OpsAlert[];
+  restaurants: RestaurantConfig[];
+  restaurantOverrides: RestaurantDailyOverride[];
+  restaurantReservations: RestaurantReservation[];
+  restaurantRules: RestaurantReservationRules;
   loading: boolean;
   error: string | null;
   hotelById: Map<string, Hotel>;
   roomById: Map<string, Room>;
   camaristaById: Map<string, Camarista>;
   huespedById: Map<string, Huesped>;
+  restaurantById: Map<string, RestaurantConfig>;
   assignmentByRoomId: Map<string, string>;
   historyByRoomId: Map<string, RoomStatusHistoryEntry[]>;
   reload: () => Promise<void>;
@@ -70,14 +92,44 @@ interface HotelOpsContextValue {
   // Recepción
   createStay: (input: CreateStayInput) => Promise<void>;
   reassignStayRoom: (stayId: string, newRoomId: string) => Promise<void>;
-  checkInStay: (stayId: string) => Promise<void>;
+  checkInStay: (
+    stayId: string,
+    plan?: GuestPlanType,
+    acompanantes?: string[]
+  ) => Promise<void>;
+  updateStayPlan: (
+    stayId: string,
+    plan: GuestPlanType,
+    acompanantes?: string[]
+  ) => Promise<void>;
   checkOutStay: (stayId: string) => Promise<void>;
   // Encuestas por habitación
   submitRoomSurvey: (input: RoomSurveySubmissionInput) => Promise<RoomSurveyResponse>;
   dismissAlert: (alertId: string) => Promise<void>;
   // Solicitudes
   createGuestRequest: (input: GuestRequestInput) => Promise<void>;
+  updateGuestRequest: (requestId: string, patch: GuestRequestUpdateInput) => Promise<void>;
   updateGuestRequestStatus: (requestId: string, estado: GuestRequestStatus) => Promise<void>;
+  deleteGuestRequest: (requestId: string) => Promise<void>;
+  // Reservaciones de Restaurantes
+  createRestaurantReservation: (
+    input: CreateRestaurantReservationInput
+  ) => Promise<RestaurantReservation>;
+  updateRestaurantReservation: (
+    reservationId: string,
+    patch: UpdateRestaurantReservationInput
+  ) => Promise<RestaurantReservation>;
+  updateRestaurantReservationStatus: (
+    reservationId: string,
+    estado: RestaurantReservationStatus
+  ) => Promise<void>;
+  updateRestaurantConfig: (
+    restaurantId: string,
+    patch: Partial<Omit<RestaurantConfig, 'id'>>
+  ) => Promise<void>;
+  createRestaurant: (input: Omit<RestaurantConfig, 'id'>) => Promise<void>;
+  saveRestaurantDailyOverride: (override: RestaurantDailyOverride) => Promise<void>;
+  updateRestaurantRules: (patch: Partial<RestaurantReservationRules>) => Promise<void>;
 }
 
 const HotelOpsContext = createContext<HotelOpsContextValue | null>(null);
@@ -95,8 +147,22 @@ export function HotelOpsProvider({ children }: { children: React.ReactNode }) {
   const [roomSurveys, setRoomSurveys] = useState<RoomSurveyResponse[]>([]);
   const [solicitudes, setSolicitudes] = useState<GuestRequest[]>([]);
   const [alerts, setAlerts] = useState<OpsAlert[]>([]);
+  const [restaurants, setRestaurants] = useState<RestaurantConfig[]>([]);
+  const [restaurantOverrides, setRestaurantOverrides] = useState<RestaurantDailyOverride[]>([]);
+  const [restaurantReservations, setRestaurantReservations] = useState<RestaurantReservation[]>([]);
+  const [restaurantRules, setRestaurantRules] = useState<RestaurantReservationRules>({
+    maxDiasAnticipacionEstandar: 1,
+    maxDiasAnticipacionElite: 6,
+    maxReservacionesPorDiaPorHabitacion: 1,
+    maxPersonasPorReservacion: 5,
+    limiteSemanalElite: null,
+    liberarCupoEliteMismoDia: true,
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const hasRemoteGuestRequestsRef = useRef(false);
 
   const applySnapshot = useCallback((snapshot: HotelOpsSnapshot) => {
     setHotels(snapshot.hotels);
@@ -109,9 +175,47 @@ export function HotelOpsProvider({ children }: { children: React.ReactNode }) {
     setHuespedes(snapshot.huespedes);
     setEstancias(snapshot.estancias);
     setRoomSurveys(snapshot.roomSurveys);
-    setSolicitudes(snapshot.solicitudes);
+    if (!hasRemoteGuestRequestsRef.current) {
+      setSolicitudes(snapshot.solicitudes);
+    }
     setAlerts(snapshot.alerts);
+    setRestaurants(snapshot.restaurants);
+    setRestaurantOverrides(snapshot.restaurantOverrides);
+    setRestaurantReservations(snapshot.restaurantReservations);
+    setRestaurantRules(snapshot.restaurantRules);
   }, []);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  const authUid = authUser?.uid ?? null;
+  useEffect(() => {
+    if (!authReady) return;
+    if (!authUid) {
+      hasRemoteGuestRequestsRef.current = false;
+      setSolicitudes([]);
+      return;
+    }
+
+    hasRemoteGuestRequestsRef.current = true;
+    const unsub = subscribeToOwnerGuestRequests(
+      authUid,
+      (list) => {
+        setSolicitudes(list);
+      },
+      (err) => {
+        console.error('Error al sincronizar solicitudes:', err);
+      }
+    );
+    return () => {
+      unsub();
+    };
+  }, [authReady, authUid]);
 
   const loadSnapshot = useCallback(async () => {
     setLoading(true);
@@ -138,6 +242,7 @@ export function HotelOpsProvider({ children }: { children: React.ReactNode }) {
   const roomById = useMemo(() => new Map(rooms.map((r) => [r.id, r])), [rooms]);
   const camaristaById = useMemo(() => new Map(camaristas.map((c) => [c.id, c])), [camaristas]);
   const huespedById = useMemo(() => new Map(huespedes.map((g) => [g.id, g])), [huespedes]);
+  const restaurantById = useMemo(() => new Map(restaurants.map((r) => [r.id, r])), [restaurants]);
 
   const assignmentByRoomId = useMemo(
     () => new Map(assignments.map((a) => [a.roomId, a.camaristaId])),
@@ -276,8 +381,16 @@ export function HotelOpsProvider({ children }: { children: React.ReactNode }) {
   );
 
   const checkInStay = useCallback(
-    async (stayId: string): Promise<void> => {
-      const snapshot = await hotelOpsRepository.checkInStay(stayId);
+    async (stayId: string, plan?: GuestPlanType, acompanantes?: string[]): Promise<void> => {
+      const snapshot = await hotelOpsRepository.checkInStay(stayId, plan, acompanantes);
+      applySnapshot(snapshot);
+    },
+    [applySnapshot]
+  );
+
+  const updateStayPlan = useCallback(
+    async (stayId: string, plan: GuestPlanType, acompanantes?: string[]): Promise<void> => {
+      const snapshot = await hotelOpsRepository.updateStayPlan(stayId, plan, acompanantes);
       applySnapshot(snapshot);
     },
     [applySnapshot]
@@ -310,15 +423,109 @@ export function HotelOpsProvider({ children }: { children: React.ReactNode }) {
 
   const createGuestRequest = useCallback(
     async (input: GuestRequestInput): Promise<void> => {
-      const snapshot = await hotelOpsRepository.createGuestRequest(input);
+      if (!authUid) {
+        throw new Error('Inicia sesión para guardar solicitudes de huéspedes.');
+      }
+      await createGuestRequestDoc(authUid, input);
+    },
+    [authUid]
+  );
+
+  const updateGuestRequest = useCallback(
+    async (requestId: string, patch: GuestRequestUpdateInput): Promise<void> => {
+      if (!authUid) {
+        throw new Error('Inicia sesión para editar solicitudes de huéspedes.');
+      }
+      await updateGuestRequestDoc(requestId, patch);
+    },
+    [authUid]
+  );
+
+  const updateGuestRequestStatus = useCallback(
+    async (requestId: string, estado: GuestRequestStatus): Promise<void> => {
+      if (!authUid) {
+        throw new Error('Inicia sesión para actualizar solicitudes de huéspedes.');
+      }
+      await updateGuestRequestDoc(requestId, { estado });
+    },
+    [authUid]
+  );
+
+  const deleteGuestRequest = useCallback(
+    async (requestId: string): Promise<void> => {
+      if (!authUid) {
+        throw new Error('Inicia sesión para eliminar solicitudes de huéspedes.');
+      }
+      await deleteGuestRequestDoc(requestId);
+      setAlerts((prev) =>
+        prev.filter((a) => !(a.tipoAccion === 'solicitud' && a.referenciaId === requestId))
+      );
+    },
+    [authUid]
+  );
+
+  const createRestaurantReservation = useCallback(
+    async (input: CreateRestaurantReservationInput): Promise<RestaurantReservation> => {
+      const { reservation, snapshot } = await hotelOpsRepository.createRestaurantReservation(input);
+      applySnapshot(snapshot);
+      return reservation;
+    },
+    [applySnapshot]
+  );
+
+  const updateRestaurantReservation = useCallback(
+    async (
+      reservationId: string,
+      patch: UpdateRestaurantReservationInput
+    ): Promise<RestaurantReservation> => {
+      const { reservation, snapshot } = await hotelOpsRepository.updateRestaurantReservation(
+        reservationId,
+        patch
+      );
+      applySnapshot(snapshot);
+      return reservation;
+    },
+    [applySnapshot]
+  );
+
+  const updateRestaurantReservationStatus = useCallback(
+    async (reservationId: string, estado: RestaurantReservationStatus): Promise<void> => {
+      const snapshot = await hotelOpsRepository.updateRestaurantReservationStatus(
+        reservationId,
+        estado
+      );
       applySnapshot(snapshot);
     },
     [applySnapshot]
   );
 
-  const updateGuestRequestStatus = useCallback(
-    async (requestId: string, estado: GuestRequestStatus): Promise<void> => {
-      const snapshot = await hotelOpsRepository.updateGuestRequestStatus(requestId, estado);
+  const updateRestaurantConfig = useCallback(
+    async (restaurantId: string, patch: Partial<Omit<RestaurantConfig, 'id'>>): Promise<void> => {
+      const snapshot = await hotelOpsRepository.updateRestaurantConfig(restaurantId, patch);
+      applySnapshot(snapshot);
+    },
+    [applySnapshot]
+  );
+
+  const createRestaurant = useCallback(
+    async (input: Omit<RestaurantConfig, 'id'>): Promise<void> => {
+      const snapshot = await hotelOpsRepository.createRestaurant(input);
+      applySnapshot(snapshot);
+    },
+    [applySnapshot]
+  );
+
+  const saveRestaurantDailyOverride = useCallback(
+    async (override: RestaurantDailyOverride): Promise<void> => {
+      const snapshot = await hotelOpsRepository.saveRestaurantDailyOverride(override);
+      applySnapshot(snapshot);
+    },
+    [applySnapshot]
+  );
+
+  const updateRestaurantRules = useCallback(
+    async (patch: Partial<RestaurantReservationRules>): Promise<void> => {
+      const snapshot = await hotelOpsRepository.updateRestaurantRules(patch);
       applySnapshot(snapshot);
     },
     [applySnapshot]
@@ -339,12 +546,17 @@ export function HotelOpsProvider({ children }: { children: React.ReactNode }) {
       solicitudes,
       alerts,
       unreadAlerts,
+      restaurants,
+      restaurantOverrides,
+      restaurantReservations,
+      restaurantRules,
       loading,
       error,
       hotelById,
       roomById,
       camaristaById,
       huespedById,
+      restaurantById,
       assignmentByRoomId,
       historyByRoomId,
       reload: loadSnapshot,
@@ -361,11 +573,21 @@ export function HotelOpsProvider({ children }: { children: React.ReactNode }) {
       createStay,
       reassignStayRoom,
       checkInStay,
+      updateStayPlan,
       checkOutStay,
       submitRoomSurvey,
       dismissAlert,
       createGuestRequest,
+      updateGuestRequest,
       updateGuestRequestStatus,
+      deleteGuestRequest,
+      createRestaurantReservation,
+      updateRestaurantReservation,
+      updateRestaurantReservationStatus,
+      updateRestaurantConfig,
+      createRestaurant,
+      saveRestaurantDailyOverride,
+      updateRestaurantRules,
     }),
     [
       hotels,
@@ -381,12 +603,17 @@ export function HotelOpsProvider({ children }: { children: React.ReactNode }) {
       solicitudes,
       alerts,
       unreadAlerts,
+      restaurants,
+      restaurantOverrides,
+      restaurantReservations,
+      restaurantRules,
       loading,
       error,
       hotelById,
       roomById,
       camaristaById,
       huespedById,
+      restaurantById,
       assignmentByRoomId,
       historyByRoomId,
       loadSnapshot,
@@ -403,11 +630,21 @@ export function HotelOpsProvider({ children }: { children: React.ReactNode }) {
       createStay,
       reassignStayRoom,
       checkInStay,
+      updateStayPlan,
       checkOutStay,
       submitRoomSurvey,
       dismissAlert,
       createGuestRequest,
+      updateGuestRequest,
       updateGuestRequestStatus,
+      deleteGuestRequest,
+      createRestaurantReservation,
+      updateRestaurantReservation,
+      updateRestaurantReservationStatus,
+      updateRestaurantConfig,
+      createRestaurant,
+      saveRestaurantDailyOverride,
+      updateRestaurantRules,
     ]
   );
 

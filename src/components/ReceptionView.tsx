@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ArrowUpCircle,
   Calendar,
   CheckCircle2,
+  Crown,
   DoorOpen,
   KeyRound,
   LogIn,
@@ -13,12 +15,15 @@ import {
   X,
 } from 'lucide-react';
 import { useHotelOps } from '../context/HotelOpsContext';
-import type { Estancia, FloorLevel, Room } from '../types/hotelOps';
+import type { Estancia, FloorLevel, GuestPlanType, Room } from '../types/hotelOps';
 import {
   addDaysIso,
   compareRoomNumbers,
   FLOOR_LEVEL_LABELS,
   getFloorLevel,
+  GUEST_PLAN_META,
+  GUEST_PLAN_ORDER,
+  isElitePlan,
   isRoomReady,
   ROOM_STATUS_META,
   STAY_STATUS_META,
@@ -79,6 +84,7 @@ export function ReceptionView() {
     rooms,
     huespedes,
     estancias,
+    restaurantReservations,
     loading,
     error,
     reload,
@@ -88,6 +94,7 @@ export function ReceptionView() {
     createStay,
     reassignStayRoom,
     checkInStay,
+    updateStayPlan,
     checkOutStay,
   } = useHotelOps();
 
@@ -121,8 +128,26 @@ export function ReceptionView() {
   const [modalRoomId, setModalRoomId] = useState('');
   const [modalStart, setModalStart] = useState(todayIso);
   const [modalEnd, setModalEnd] = useState(() => addDaysIso(todayIso, 2));
+  const [modalPlan, setModalPlan] = useState<GuestPlanType>('all_inclusive');
+  const [modalCompanionsText, setModalCompanionsText] = useState('');
   const [modalError, setModalError] = useState<string | null>(null);
   const [modalSaving, setModalSaving] = useState(false);
+
+  // Check-in with plan assignment & companions modal
+  const [checkInTargetStay, setCheckInTargetStay] = useState<Estancia | null>(null);
+  const [checkInPlan, setCheckInPlan] = useState<GuestPlanType>('all_inclusive');
+  const [checkInCompanions, setCheckInCompanions] = useState<string[]>([]);
+  const [checkInCompanionDraft, setCheckInCompanionDraft] = useState('');
+  const [checkInSubmitting, setCheckInSubmitting] = useState(false);
+  const [checkInError, setCheckInError] = useState<string | null>(null);
+
+  // Plan change / Upgrade & companions modal
+  const [upgradeTargetStay, setUpgradeTargetStay] = useState<Estancia | null>(null);
+  const [upgradePlan, setUpgradePlan] = useState<GuestPlanType>('elite');
+  const [upgradeCompanions, setUpgradeCompanions] = useState<string[]>([]);
+  const [upgradeCompanionDraft, setUpgradeCompanionDraft] = useState('');
+  const [upgradeSubmitting, setUpgradeSubmitting] = useState(false);
+  const [upgradeError, setUpgradeError] = useState<string | null>(null);
 
   // Reassign room modal
   const [reassignStay, setReassignStay] = useState<Estancia | null>(null);
@@ -270,6 +295,8 @@ export function ReceptionView() {
     setModalNewGuestName('');
     setModalStart(dateStart);
     setModalEnd(dateEnd > dateStart ? dateEnd : addDaysIso(dateStart, 2));
+    setModalPlan('all_inclusive');
+    setModalCompanionsText('');
     setModalRoomId(presetRoom?.id ?? freeRoomsForModal[0]?.id ?? rooms[0]?.id ?? '');
     setStayModalOpen(true);
   };
@@ -279,6 +306,10 @@ export function ReceptionView() {
     setModalError(null);
     setModalSaving(true);
     try {
+      const parsedCompanions = modalCompanionsText
+        .split(/[,;\n]+/)
+        .map((n) => n.trim())
+        .filter((n) => n.length > 0);
       await createStay({
         huespedId: guestMode === 'existing' ? modalGuestId : undefined,
         nuevoHuespedNombre: guestMode === 'new' ? modalNewGuestName : undefined,
@@ -286,6 +317,8 @@ export function ReceptionView() {
         fechaEntrada: modalStart,
         fechaSalida: modalEnd,
         estado: 'reservada',
+        plan: modalPlan,
+        acompanantes: parsedCompanions,
       });
       setStayModalOpen(false);
       setStayFeedback({ type: 'ok', text: 'Estancia registrada y habitación asignada correctamente.' });
@@ -298,20 +331,101 @@ export function ReceptionView() {
     }
   };
 
-  const handleCheckIn = async (stay: Estancia) => {
+  const handleOpenCheckInModal = (stay: Estancia) => {
     setStayFeedback(null);
-    try {
-      await checkInStay(stay.id);
-      const roomNum = roomById.get(stay.roomId)?.numero ?? '';
-      setStayFeedback({
-        type: 'ok',
-        text: `Check-in completado en habitación ${roomNum}. Huésped ahora en casa.`,
-      });
-    } catch (err) {
+    const room = roomById.get(stay.roomId);
+    if (!room || !isRoomReady(room.estado)) {
+      const label = room ? ROOM_STATUS_META[room.estado].label : 'no disponible';
       setStayFeedback({
         type: 'err',
-        text: err instanceof Error ? err.message : 'No se pudo realizar el check-in.',
+        text: `Check-in bloqueado: la habitación ${room?.numero ?? '—'} está "${label}". Solo se permite en habitaciones limpias o inspeccionadas.`,
       });
+      return;
+    }
+    setCheckInTargetStay(stay);
+    setCheckInPlan(stay.plan ?? 'all_inclusive');
+    setCheckInCompanions([...stay.acompanantes]);
+    setCheckInCompanionDraft('');
+    setCheckInError(null);
+  };
+
+  const handleAddCheckInCompanion = () => {
+    const trimmed = checkInCompanionDraft.trim();
+    if (!trimmed) return;
+    setCheckInCompanions((prev) => [...prev, trimmed]);
+    setCheckInCompanionDraft('');
+  };
+
+  const handleConfirmCheckIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!checkInTargetStay) return;
+    setCheckInError(null);
+    setCheckInSubmitting(true);
+    try {
+      const finalCompanions = checkInCompanionDraft.trim()
+        ? [...checkInCompanions, checkInCompanionDraft.trim()]
+        : checkInCompanions;
+      await checkInStay(checkInTargetStay.id, checkInPlan, finalCompanions);
+      const roomNum = roomById.get(checkInTargetStay.roomId)?.numero ?? '';
+      setCheckInTargetStay(null);
+      setStayFeedback({
+        type: 'ok',
+        text: `Check-in completado en habitación ${roomNum} con plan ${GUEST_PLAN_META[checkInPlan].label}. Sus beneficios ya están activos.`,
+      });
+    } catch (err) {
+      setCheckInError(err instanceof Error ? err.message : 'No se pudo realizar el check-in.');
+    } finally {
+      setCheckInSubmitting(false);
+    }
+  };
+
+  const handleOpenUpgradeModal = (stay: Estancia) => {
+    setUpgradeTargetStay(stay);
+    setUpgradePlan(stay.plan);
+    setUpgradeCompanions([...stay.acompanantes]);
+    setUpgradeCompanionDraft('');
+    setUpgradeError(null);
+  };
+
+  const handleAddUpgradeCompanion = () => {
+    const trimmed = upgradeCompanionDraft.trim();
+    if (!trimmed) return;
+    setUpgradeCompanions((prev) => [...prev, trimmed]);
+    setUpgradeCompanionDraft('');
+  };
+
+  const handleConfirmPlanUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!upgradeTargetStay) return;
+    setUpgradeError(null);
+    setUpgradeSubmitting(true);
+    try {
+      const prevPlan = upgradeTargetStay.plan;
+      const finalCompanions = upgradeCompanionDraft.trim()
+        ? [...upgradeCompanions, upgradeCompanionDraft.trim()]
+        : upgradeCompanions;
+      await updateStayPlan(upgradeTargetStay.id, upgradePlan, finalCompanions);
+      const room = roomById.get(upgradeTargetStay.roomId);
+      const roomNum = room?.numero ?? '';
+      const activeResCount = restaurantReservations.filter(
+        (res) =>
+          res.estado !== 'cancelada' &&
+          res.fecha >= todayIso &&
+          (res.roomId === upgradeTargetStay.roomId ||
+            (room && res.habitacionNumero.trim().toLowerCase() === room.numero.trim().toLowerCase()))
+      ).length;
+      setUpgradeTargetStay(null);
+      const planChanged = prevPlan !== upgradePlan;
+      setStayFeedback({
+        type: 'ok',
+        text: planChanged
+          ? `Plan de Hab. ${roomNum} actualizado de ${GUEST_PLAN_META[prevPlan].label} a ${GUEST_PLAN_META[upgradePlan].label}. Todos sus beneficios${activeResCount > 0 ? ` y ${activeResCount} reservación(es) activa(s)` : ''} se actualizaron al instante.`
+          : `Huéspedes acompañantes de Hab. ${roomNum} actualizados correctamente.`,
+      });
+    } catch (err) {
+      setUpgradeError(err instanceof Error ? err.message : 'No se pudo actualizar la estancia.');
+    } finally {
+      setUpgradeSubmitting(false);
     }
   };
 
@@ -772,6 +886,9 @@ export function ReceptionView() {
                             {stay.fechaEntrada} → {stay.fechaSalida} ·{' '}
                             {STAY_STATUS_META[stay.estado].label}
                           </p>
+                          <p className={`text-[11px] font-semibold ${GUEST_PLAN_META[stay.plan].accentTextClass}`}>
+                            Plan: {GUEST_PLAN_META[stay.plan].label}
+                          </p>
                         </div>
                       ) : (
                         <button
@@ -844,6 +961,7 @@ export function ReceptionView() {
                     <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                       <th className="py-3 px-4">Huésped</th>
                       <th className="py-3 px-4">Habitación</th>
+                      <th className="py-3 px-4">Plan de estancia</th>
                       <th className="py-3 px-4">Estado habitación</th>
                       <th className="py-3 px-4">Fechas</th>
                       <th className="py-3 px-4">Estancia</th>
@@ -857,12 +975,23 @@ export function ReceptionView() {
                       const hotelName = room ? hotelById.get(room.hotelId)?.nombre ?? room.hotelId : '—';
                       const roomMeta = room ? ROOM_STATUS_META[room.estado] : null;
                       const stayMeta = STAY_STATUS_META[stay.estado];
+                      const planMeta = GUEST_PLAN_META[stay.plan];
                       const canCheckIn = room ? isRoomReady(room.estado) : false;
 
                       return (
                         <tr key={stay.id} className="hover:bg-slate-50/70">
-                          <td className="py-3 px-4 font-semibold text-slate-900 whitespace-nowrap">
-                            {guest?.nombre ?? 'Huésped'}
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <span className="font-semibold text-slate-900 block">
+                              {guest?.nombre ?? 'Huésped'}
+                            </span>
+                            {stay.acompanantes.length > 0 && (
+                              <span
+                                className="block text-[11px] text-slate-500 max-w-[220px] truncate"
+                                title={stay.acompanantes.join(', ')}
+                              >
+                                +{stay.acompanantes.length} acomp.: {stay.acompanantes.join(', ')}
+                              </span>
+                            )}
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap">
                             <span className="font-mono font-bold text-slate-900 tabular-nums">
@@ -871,6 +1000,21 @@ export function ReceptionView() {
                             <span className="block text-[11px] text-slate-500">
                               {hotelName} · {room?.edificio ?? '—'} · P{room?.piso ?? '—'} ·{' '}
                               {room?.vista ?? '—'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center gap-1 font-semibold ${planMeta.accentTextClass}`}
+                            >
+                              {isElitePlan(stay.plan) && <Crown className="w-3.5 h-3.5 shrink-0" />}
+                              {planMeta.label}
+                            </span>
+                            <span className="block text-[11px] text-slate-500">
+                              {stay.estado === 'reservada'
+                                ? 'Se confirma en check-in'
+                                : isElitePlan(stay.plan)
+                                  ? 'Beneficios Elite activos'
+                                  : 'Cupo estándar'}
                             </span>
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap">
@@ -898,10 +1042,10 @@ export function ReceptionView() {
                                 <>
                                   <button
                                     type="button"
-                                    onClick={() => void handleCheckIn(stay)}
+                                    onClick={() => handleOpenCheckInModal(stay)}
                                     title={
                                       canCheckIn
-                                        ? 'Realizar check-in'
+                                        ? 'Realizar check-in y asignar plan'
                                         : 'Solo habitaciones limpias o inspeccionadas'
                                     }
                                     className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
@@ -912,6 +1056,14 @@ export function ReceptionView() {
                                   >
                                     <LogIn className="w-3.5 h-3.5" />
                                     Check-in
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenUpgradeModal(stay)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200 hover:bg-amber-100 cursor-pointer"
+                                  >
+                                    <ArrowUpCircle className="w-3.5 h-3.5" />
+                                    Plan
                                   </button>
                                   <button
                                     type="button"
@@ -929,6 +1081,14 @@ export function ReceptionView() {
 
                               {stay.estado === 'en_casa' && (
                                 <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenUpgradeModal(stay)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 hover:bg-amber-100 transition-colors cursor-pointer"
+                                  >
+                                    <ArrowUpCircle className="w-3.5 h-3.5" />
+                                    Upgrade / Plan
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() => void handleCheckOut(stay)}
@@ -1093,6 +1253,48 @@ export function ReceptionView() {
                 </select>
               </div>
 
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Plan inicial (se confirma o ajusta en Check-in)
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {GUEST_PLAN_ORDER.map((plan) => {
+                    const active = modalPlan === plan;
+                    const elite = isElitePlan(plan);
+                    return (
+                      <button
+                        key={plan}
+                        type="button"
+                        onClick={() => setModalPlan(plan)}
+                        className={`min-h-[40px] px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                          active
+                            ? elite
+                              ? 'bg-amber-700 text-white border-amber-700'
+                              : 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {elite && <Crown className="w-3.5 h-3.5 shrink-0" />}
+                        {GUEST_PLAN_META[plan].label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Acompañantes en la habitación (opcional, separados por coma)
+                </label>
+                <input
+                  type="text"
+                  value={modalCompanionsText}
+                  onChange={(e) => setModalCompanionsText(e.target.value)}
+                  placeholder="Ej. Sofía Morales, Mateo Morales"
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:border-teal-700 focus:outline-none"
+                />
+              </div>
+
               <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2.5">
                 <button
                   type="button"
@@ -1173,6 +1375,355 @@ export function ReceptionView() {
                   className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
                 >
                   Confirmar cambio
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Check-in & Plan Assignment Modal */}
+      {checkInTargetStay && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/45"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="checkin-modal-title"
+        >
+          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 id="checkin-modal-title" className="text-base font-bold text-slate-900">
+                  Check-in y asignación de plan
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {huespedById.get(checkInTargetStay.huespedId)?.nombre ?? 'Huésped'} · Hab.{' '}
+                  <span className="font-mono font-semibold text-slate-700">
+                    {roomById.get(checkInTargetStay.roomId)?.numero ?? '—'}
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckInTargetStay(null)}
+                aria-label="Cerrar modal de check-in"
+                className="p-1.5 text-slate-400 hover:text-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleConfirmCheckIn(e)} className="p-6 space-y-4">
+              {checkInError && (
+                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                  {checkInError}
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Asigna el plan de estancia del huésped
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {GUEST_PLAN_ORDER.map((plan) => {
+                    const active = checkInPlan === plan;
+                    const elite = isElitePlan(plan);
+                    return (
+                      <button
+                        key={plan}
+                        type="button"
+                        onClick={() => setCheckInPlan(plan)}
+                        className={`text-left p-3 rounded-xl border transition-colors cursor-pointer space-y-1 ${
+                          active
+                            ? elite
+                              ? 'bg-amber-50 border-amber-600 text-amber-950'
+                              : 'bg-slate-900 border-slate-900 text-white'
+                            : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 text-xs font-bold">
+                          {elite && (
+                            <Crown
+                              className={`w-3.5 h-3.5 shrink-0 ${
+                                active ? 'text-amber-700' : 'text-amber-600'
+                              }`}
+                            />
+                          )}
+                          <span>{GUEST_PLAN_META[plan].label}</span>
+                        </div>
+                        <p
+                          className={`text-[11px] leading-snug ${
+                            active
+                              ? elite
+                                ? 'text-amber-900'
+                                : 'text-slate-200'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {GUEST_PLAN_META[plan].benefitsSummary}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Acompañantes registrados en la habitación (pueden reservar restaurantes)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={checkInCompanionDraft}
+                    onChange={(e) => setCheckInCompanionDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddCheckInCompanion();
+                      }
+                    }}
+                    placeholder="Nombre del acompañante"
+                    className="flex-1 h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:border-teal-700 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddCheckInCompanion}
+                    className="px-3.5 h-10 text-xs font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer whitespace-nowrap"
+                  >
+                    Añadir
+                  </button>
+                </div>
+                {checkInCompanions.length > 0 && (
+                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg bg-slate-50/60">
+                    {checkInCompanions.map((name, idx) => (
+                      <div
+                        key={`${name}-${idx}`}
+                        className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <span className="font-medium text-slate-800">{name}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCheckInCompanions((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-rose-700 hover:underline font-medium cursor-pointer"
+                        >
+                          Quitar
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                Este plan y los nombres registrados (titular y acompañantes) validarán el acceso
+                confidencial del huésped en restaurantes.
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setCheckInTargetStay(null)}
+                  className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={checkInSubmitting}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800 disabled:opacity-40 cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  {checkInSubmitting ? 'Confirmando...' : 'Completar check-in'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Upgrade / Change Stay Plan Modal */}
+      {upgradeTargetStay && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/45"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="upgrade-modal-title"
+        >
+          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 id="upgrade-modal-title" className="text-base font-bold text-slate-900">
+                  Upgrade o cambio de plan de estancia
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {huespedById.get(upgradeTargetStay.huespedId)?.nombre ?? 'Huésped'} · Hab.{' '}
+                  <span className="font-mono font-semibold text-slate-700">
+                    {roomById.get(upgradeTargetStay.roomId)?.numero ?? '—'}
+                  </span>{' '}
+                  · Plan actual:{' '}
+                  <strong className={GUEST_PLAN_META[upgradeTargetStay.plan].accentTextClass}>
+                    {GUEST_PLAN_META[upgradeTargetStay.plan].label}
+                  </strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUpgradeTargetStay(null)}
+                aria-label="Cerrar modal de cambio de plan"
+                className="p-1.5 text-slate-400 hover:text-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleConfirmPlanUpdate(e)} className="p-6 space-y-4">
+              {upgradeError && (
+                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                  {upgradeError}
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Selecciona el nuevo plan
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {GUEST_PLAN_ORDER.map((plan) => {
+                    const active = upgradePlan === plan;
+                    const elite = isElitePlan(plan);
+                    const isCurrent = upgradeTargetStay.plan === plan;
+                    return (
+                      <button
+                        key={plan}
+                        type="button"
+                        onClick={() => setUpgradePlan(plan)}
+                        className={`text-left p-3 rounded-xl border transition-colors cursor-pointer space-y-1 ${
+                          active
+                            ? elite
+                              ? 'bg-amber-50 border-amber-600 text-amber-950'
+                              : 'bg-slate-900 border-slate-900 text-white'
+                            : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1 text-xs font-bold">
+                          <span className="inline-flex items-center gap-1.5">
+                            {elite && (
+                              <Crown
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  active ? 'text-amber-700' : 'text-amber-600'
+                                }`}
+                              />
+                            )}
+                            {GUEST_PLAN_META[plan].label}
+                          </span>
+                          {isCurrent && (
+                            <span
+                              className={`text-[10px] font-medium ${
+                                active && !elite ? 'text-slate-300' : 'text-slate-500'
+                              }`}
+                            >
+                              Actual
+                            </span>
+                          )}
+                        </div>
+                        <p
+                          className={`text-[11px] leading-snug ${
+                            active
+                              ? elite
+                                ? 'text-amber-900'
+                                : 'text-slate-200'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {GUEST_PLAN_META[plan].benefitsSummary}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Acompañantes registrados en esta habitación
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={upgradeCompanionDraft}
+                    onChange={(e) => setUpgradeCompanionDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddUpgradeCompanion();
+                      }
+                    }}
+                    placeholder="Agregar acompañante"
+                    className="flex-1 h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:border-teal-700 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddUpgradeCompanion}
+                    className="px-3.5 h-10 text-xs font-semibold text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer whitespace-nowrap"
+                  >
+                    Añadir
+                  </button>
+                </div>
+                {upgradeCompanions.length > 0 && (
+                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg bg-slate-50/60">
+                    {upgradeCompanions.map((name, idx) => (
+                      <div
+                        key={`${name}-${idx}`}
+                        className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <span className="font-medium text-slate-800">{name}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setUpgradeCompanions((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-rose-700 hover:underline font-medium cursor-pointer"
+                        >
+                          Quitar
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200 text-xs text-teal-950 space-y-1">
+                <p className="font-semibold">Actualización automática de beneficios</p>
+                <p className="text-teal-900">
+                  Al guardar, se actualizarán al instante los beneficios del huésped en restaurantes
+                  (ventana semanal, cupos exclusivos Elite/estándar) y sus reservaciones activas
+                  próximas.
+                </p>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setUpgradeTargetStay(null)}
+                  className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    upgradeSubmitting ||
+                    (upgradePlan === upgradeTargetStay.plan &&
+                      upgradeCompanionDraft.trim() === '' &&
+                      upgradeCompanions.join('|') === upgradeTargetStay.acompanantes.join('|'))
+                  }
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                >
+                  <ArrowUpCircle className="w-3.5 h-3.5" />
+                  {upgradeSubmitting ? 'Actualizando...' : 'Guardar cambios'}
                 </button>
               </div>
             </form>

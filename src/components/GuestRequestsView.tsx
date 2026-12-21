@@ -4,13 +4,16 @@ import {
   Bell,
   CheckCircle2,
   Clock,
+  Pencil,
   Plus,
   RotateCcw,
   Search,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useHotelOps } from '../context/HotelOpsContext';
-import type { GuestRequestStatus, GuestRequestType } from '../types/hotelOps';
+import { GUEST_REQUEST_LIMITS } from '../services/guestRequestService';
+import type { GuestRequest, GuestRequestStatus, GuestRequestType } from '../types/hotelOps';
 import {
   compareRoomNumbers,
   GUEST_REQUEST_TYPE_META,
@@ -41,7 +44,9 @@ export function GuestRequestsView() {
     hotelById,
     roomById,
     createGuestRequest,
+    updateGuestRequest,
     updateGuestRequestStatus,
+    deleteGuestRequest,
   } = useHotelOps();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -49,13 +54,18 @@ export function GuestRequestsView() {
   const [typeFilter, setTypeFilter] = useState<'all' | GuestRequestType>('all');
   const [hotelFilter, setHotelFilter] = useState('all');
 
-  // New request modal
+  // Create / edit request modal
   const [modalOpen, setModalOpen] = useState(false);
+  const [editingRequestId, setEditingRequestId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [roomSearch, setRoomSearch] = useState('');
   const [selectedRoomId, setSelectedRoomId] = useState('');
   const [tipo, setTipo] = useState<GuestRequestType>('toallas');
+  const [estado, setEstado] = useState<GuestRequestStatus>('pendiente');
   const [descripcion, setDescripcion] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const filteredRequests = useMemo(() => {
@@ -98,15 +108,35 @@ export function GuestRequestsView() {
             (hotelById.get(r.hotelId)?.nombre ?? '').toLowerCase().includes(q)
         )
       : rooms;
-    return [...list].sort((a, b) => compareRoomNumbers(a.numero, b.numero)).slice(0, 60);
-  }, [rooms, roomSearch, hotelById]);
+    const sorted = [...list].sort((a, b) => compareRoomNumbers(a.numero, b.numero)).slice(0, 60);
+    if (selectedRoomId && !sorted.some((r) => r.id === selectedRoomId)) {
+      const currentRoom = roomById.get(selectedRoomId);
+      if (currentRoom) {
+        return [currentRoom, ...sorted];
+      }
+    }
+    return sorted;
+  }, [rooms, roomSearch, hotelById, selectedRoomId, roomById]);
 
   const openModal = () => {
     setFormError(null);
+    setEditingRequestId(null);
     setRoomSearch('');
     setSelectedRoomId(rooms[0]?.id ?? '');
     setTipo('toallas');
+    setEstado('pendiente');
     setDescripcion('');
+    setModalOpen(true);
+  };
+
+  const openEditModal = (req: GuestRequest) => {
+    setFormError(null);
+    setEditingRequestId(req.id);
+    setRoomSearch('');
+    setSelectedRoomId(req.roomId);
+    setTipo(req.tipo);
+    setEstado(req.estado);
+    setDescripcion(req.descripcion);
     setModalOpen(true);
   };
 
@@ -123,16 +153,57 @@ export function GuestRequestsView() {
     }
     setSaving(true);
     try {
-      await createGuestRequest({
-        roomId: selectedRoomId,
-        tipo,
-        descripcion: descripcion.trim(),
-      });
+      if (editingRequestId) {
+        await updateGuestRequest(editingRequestId, {
+          roomId: selectedRoomId,
+          tipo,
+          estado,
+          descripcion: descripcion.trim(),
+        });
+      } else {
+        await createGuestRequest({
+          roomId: selectedRoomId,
+          tipo,
+          descripcion: descripcion.trim(),
+        });
+      }
       setModalOpen(false);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'No se pudo registrar la solicitud.');
+      setFormError(
+        err instanceof Error
+          ? err.message
+          : editingRequestId
+            ? 'No se pudo actualizar la solicitud.'
+            : 'No se pudo registrar la solicitud.'
+      );
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleConfirmDelete = async (requestId: string) => {
+    setDeletingId(requestId);
+    setActionError(null);
+    try {
+      await deleteGuestRequest(requestId);
+      setConfirmDeleteId(null);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'No se pudo eliminar la solicitud.'
+      );
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleToggleStatus = async (requestId: string, nextStatus: GuestRequestStatus) => {
+    setActionError(null);
+    try {
+      await updateGuestRequestStatus(requestId, nextStatus);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'No se pudo actualizar el estado de la solicitud.'
+      );
     }
   };
 
@@ -298,13 +369,31 @@ export function GuestRequestsView() {
         </div>
       </section>
 
+      {actionError && (
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-between gap-3 text-xs font-medium text-rose-800">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            aria-label="Cerrar aviso"
+            className="text-rose-700 hover:text-rose-900 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Requests List */}
       {filteredRequests.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-2">
           <Bell className="w-8 h-8 text-slate-400 mx-auto" />
-          <h3 className="text-base font-bold text-slate-900">Sin solicitudes con estos filtros</h3>
+          <h3 className="text-base font-bold text-slate-900">
+            {hasFilters ? 'Sin solicitudes con estos filtros' : 'Aún no hay solicitudes registradas'}
+          </h3>
           <p className="text-sm text-slate-600">
-            Ajusta los filtros o registra una nueva petición de huésped.
+            {hasFilters
+              ? 'Ajusta los filtros o registra una nueva petición de huésped.'
+              : 'Usa el botón "Registrar solicitud" para agregar la primera petición.'}
           </p>
         </div>
       ) : (
@@ -361,23 +450,70 @@ export function GuestRequestsView() {
                   <p className="text-sm text-slate-700 leading-relaxed">{req.descripcion}</p>
                 </div>
 
-                <div className="pt-2.5 border-t border-slate-100 flex justify-end">
-                  {isPending ? (
-                    <button
-                      type="button"
-                      onClick={() => void updateGuestRequestStatus(req.id, 'atendida')}
-                      className="min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors cursor-pointer"
-                    >
-                      Marcar como atendida
-                    </button>
+                <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                  {confirmDeleteId === req.id ? (
+                    <div className="flex items-center gap-2 w-full justify-between">
+                      <span className="text-xs font-medium text-rose-800">
+                        ¿Eliminar esta solicitud?
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          disabled={deletingId === req.id}
+                          className="min-h-[34px] px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleConfirmDelete(req.id)}
+                          disabled={deletingId === req.id}
+                          className="min-h-[34px] px-3 py-1 text-xs font-semibold text-white bg-rose-600 rounded-lg hover:bg-rose-700 disabled:opacity-40 cursor-pointer"
+                        >
+                          {deletingId === req.id ? 'Eliminando...' : 'Confirmar'}
+                        </button>
+                      </div>
+                    </div>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={() => void updateGuestRequestStatus(req.id, 'pendiente')}
-                      className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors cursor-pointer"
-                    >
-                      Reabrir solicitud
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(req.id)}
+                        className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-white border border-rose-200 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Eliminar
+                      </button>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(req)}
+                          className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          Editar
+                        </button>
+                        {isPending ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleStatus(req.id, 'atendida')}
+                            className="min-h-[36px] px-4 py-1.5 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors cursor-pointer"
+                          >
+                            Marcar como atendida
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleStatus(req.id, 'pendiente')}
+                            className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors cursor-pointer"
+                          >
+                            Reabrir solicitud
+                          </button>
+                        )}
+                      </div>
+                    </>
                   )}
                 </div>
               </article>
@@ -386,7 +522,7 @@ export function GuestRequestsView() {
         </div>
       )}
 
-      {/* New Request Modal */}
+      {/* Create / Edit Request Modal */}
       {modalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/45"
@@ -397,7 +533,9 @@ export function GuestRequestsView() {
           <div className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h3 id="request-modal-title" className="text-base font-bold text-slate-900">
-                Registrar solicitud de huésped
+                {editingRequestId
+                  ? 'Editar solicitud de huésped'
+                  : 'Registrar solicitud de huésped'}
               </h3>
               <button
                 type="button"
@@ -439,25 +577,47 @@ export function GuestRequestsView() {
                 </select>
               </div>
 
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700">Tipo</label>
-                <select
-                  value={tipo}
-                  onChange={(e) => setTipo(e.target.value as GuestRequestType)}
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg"
-                >
-                  {GUEST_REQUEST_TYPES.map((t) => (
-                    <option key={t} value={t}>
-                      {GUEST_REQUEST_TYPE_META[t].label}
-                    </option>
-                  ))}
-                </select>
+              <div className={editingRequestId ? 'grid grid-cols-1 sm:grid-cols-2 gap-3' : ''}>
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-slate-700">Tipo</label>
+                  <select
+                    value={tipo}
+                    onChange={(e) => setTipo(e.target.value as GuestRequestType)}
+                    className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg"
+                  >
+                    {GUEST_REQUEST_TYPES.map((t) => (
+                      <option key={t} value={t}>
+                        {GUEST_REQUEST_TYPE_META[t].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {editingRequestId && (
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-semibold text-slate-700">Estado</label>
+                    <select
+                      value={estado}
+                      onChange={(e) => setEstado(e.target.value as GuestRequestStatus)}
+                      className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg"
+                    >
+                      <option value="pendiente">Pendiente</option>
+                      <option value="atendida">Atendida</option>
+                    </select>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700">Descripción</label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-semibold text-slate-700">Descripción</label>
+                  <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                    {descripcion.length}/{GUEST_REQUEST_LIMITS.maxDescriptionLength}
+                  </span>
+                </div>
                 <textarea
                   rows={3}
+                  maxLength={GUEST_REQUEST_LIMITS.maxDescriptionLength}
                   value={descripcion}
                   onChange={(e) => setDescripcion(e.target.value)}
                   placeholder="Ej. Solicita 2 toallas extra de alberca antes de las 17:00..."
@@ -479,7 +639,11 @@ export function GuestRequestsView() {
                   disabled={saving}
                   className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
                 >
-                  {saving ? 'Guardando...' : 'Guardar solicitud'}
+                  {saving
+                    ? 'Guardando...'
+                    : editingRequestId
+                      ? 'Guardar cambios'
+                      : 'Guardar solicitud'}
                 </button>
               </div>
             </form>

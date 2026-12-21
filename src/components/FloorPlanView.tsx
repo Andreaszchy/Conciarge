@@ -2,67 +2,190 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BedDouble,
-  Clock,
+  Building2,
+  Calendar,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Grid2x2,
+  Layers,
   Map as MapIcon,
   MapPin,
+  Pencil,
+  Phone,
+  PhoneOff,
   RotateCcw,
   Search,
-  UserCheck,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useHotelOps } from '../context/HotelOpsContext';
-import { RESORT_MAP_IMAGE_PATH } from '../services/hotelOpsRepository';
-import type { Room, RoomStatus } from '../types/hotelOps';
 import {
-  compareRoomNumbers,
-  getShortCamaristaName,
-  ROOM_STATUS_META,
-  ROOM_STATUS_ORDER,
-} from '../types/hotelOps';
+  findRoomSectionId,
+  FLOOR_PLAN_SECTIONS,
+  type FloorPlanSection,
+} from '../data/floorPlanLayouts';
+import {
+  addDailyCallDoc,
+  clearDailyCallsDocs,
+  DAILY_CALL_LIMITS,
+  deleteDailyCallDoc,
+  subscribeToCallsByDate,
+  updateDailyCallDoc,
+  type DailyCallItem,
+  type DailyCallStatus,
+} from '../services/dailyCallService';
+import { RESORT_MAP_IMAGE_PATH } from '../services/hotelOpsRepository';
+import type { Room } from '../types/hotelOps';
+import { compareRoomNumbers, formatRoomNumber, toLocalIsoDate } from '../types/hotelOps';
 
 const PREFERRED_VIEW_ORDER: Record<string, string[]> = {
   'Torre El Moro': ['Alberca Gruta', 'La Concha', 'Alberca Moro'],
   'Lateral C': ['Alberca Castilla', 'Nivel playa', 'Alberca Moro'],
 };
 
-function formatHistoryDate(iso: string): string {
+type PlanDisplayMode = 'elevation' | 'floor';
+type CallListFilter = 'todas' | DailyCallStatus;
+
+function countSectionRooms(section: FloorPlanSection): number {
+  let count = 0;
+  for (const wing of section.wings) {
+    for (const row of wing.rows) {
+      for (const cell of row.cells) {
+        if (cell !== null && cell !== 'E') count += 1;
+      }
+    }
+  }
+  return count;
+}
+
+function formatSpanishDate(isoDate: string): string {
   try {
+    const [y, m, d] = isoDate.split('-').map(Number);
     return new Intl.DateTimeFormat('es-MX', {
-      day: '2-digit',
+      weekday: 'short',
+      day: 'numeric',
       month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(iso));
+      year: 'numeric',
+    }).format(new Date(y, m - 1, d));
   } catch {
-    return iso;
+    return isoDate;
   }
 }
 
+function shiftIsoDate(isoDate: string, deltaDays: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  dt.setDate(dt.getDate() + deltaDays);
+  return toLocalIsoDate(dt);
+}
+
+interface EditCallDraft {
+  id: string;
+  roomNumber: string;
+  fecha: string;
+  estado: DailyCallStatus;
+  nota: string;
+}
+
 export function FloorPlanView({
+  ownerId,
   onGoToCatalog,
 }: {
+  ownerId: string;
   onGoToCatalog?: () => void;
 }) {
-  const {
-    hotels,
-    rooms,
-    camaristas,
-    loading,
-    error,
-    reload,
-    hotelById,
-    camaristaById,
-    assignmentByRoomId,
-    historyByRoomId,
-    changeRoomStatus,
-    assignCamarista,
-  } = useHotelOps();
+  const { hotels, rooms, loading, error, reload, hotelById } = useHotelOps();
 
-  // Default to Moro -> Torre El Moro so the multi-vista floor grouping is showcased right away
-  const [selectedHotelId, setSelectedHotelId] = useState<string>('moro');
-  const [selectedEdificio, setSelectedEdificio] = useState<string>('Torre El Moro');
+  const [todayIso, setTodayIso] = useState<string>(() => toLocalIsoDate(new Date()));
+  const [selectedDate, setSelectedDate] = useState<string>(() => toLocalIsoDate(new Date()));
+
+  // Track midnight rollover cleanly; only auto-advance if user was viewing "today"
+  useEffect(() => {
+    const checkDateRollover = () => {
+      const current = toLocalIsoDate(new Date());
+      setTodayIso((prevToday) => {
+        if (prevToday === current) return prevToday;
+        setSelectedDate((prevSelected) => (prevSelected === prevToday ? current : prevSelected));
+        return current;
+      });
+    };
+    const intervalId = window.setInterval(checkDateRollover, 60_000);
+    window.addEventListener('focus', checkDateRollover);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', checkDateRollover);
+    };
+  }, []);
+
+  const isViewingToday = selectedDate === todayIso;
+
+  // Day-scoped call list persisted in Firestore
+  const [dailyCalls, setDailyCalls] = useState<DailyCallItem[]>([]);
+  const [callsError, setCallsError] = useState<string | null>(null);
+  const [callListFilter, setCallListFilter] = useState<CallListFilter>('todas');
+  const [callPanelOpen, setCallPanelOpen] = useState<boolean>(true);
+  const [copiedNumbers, setCopiedNumbers] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [editingDraft, setEditingDraft] = useState<EditCallDraft | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const inFlightRoomIdsRef = useRef<Set<string>>(new Set());
+  const callListSectionRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!ownerId || !selectedDate) return;
+    setCallsError(null);
+    setEditingDraft(null);
+    setEditError(null);
+    setConfirmClearAll(false);
+
+    const unsubscribe = subscribeToCallsByDate(
+      ownerId,
+      selectedDate,
+      (items) => {
+        setDailyCalls(items);
+      },
+      () => {
+        setCallsError('No se pudo sincronizar la lista de llamadas de esta fecha.');
+      }
+    );
+    return unsubscribe;
+  }, [ownerId, selectedDate]);
+
+  const callByRoomId = useMemo(() => {
+    const map = new Map<string, DailyCallItem>();
+    for (const item of dailyCalls) {
+      map.set(item.roomId, item);
+    }
+    return map;
+  }, [dailyCalls]);
+
+  const pendingCallsCount = useMemo(
+    () => dailyCalls.filter((c) => c.estado === 'pendiente').length,
+    [dailyCalls]
+  );
+  const answeredCallsCount = useMemo(
+    () => dailyCalls.filter((c) => c.estado === 'respondio').length,
+    [dailyCalls]
+  );
+  const unansweredCallsCount = useMemo(
+    () => dailyCalls.filter((c) => c.estado === 'no_respondio').length,
+    [dailyCalls]
+  );
+
+  const filteredCalls = useMemo(() => {
+    if (callListFilter === 'todas') return dailyCalls;
+    return dailyCalls.filter((c) => c.estado === callListFilter);
+  }, [dailyCalls, callListFilter]);
+
+  // Floor plan navigation state
+  const [selectedHotelId, setSelectedHotelId] = useState<string>('castilla');
+  const [selectedSectionId, setSelectedSectionId] = useState<string>('all');
+  const [displayMode, setDisplayMode] = useState<PlanDisplayMode>('elevation');
+  const [selectedEdificio, setSelectedEdificio] = useState<string>('');
   const [selectedPiso, setSelectedPiso] = useState<string>('');
-  const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
   const [showResortMap, setShowResortMap] = useState(false);
 
   // Global room locator search state
@@ -72,9 +195,39 @@ export function FloorPlanView({
   const [searchNotFound, setSearchNotFound] = useState<string | null>(null);
   const roomCellRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
+  const activeHotelId = hotels.some((h) => h.id === selectedHotelId)
+    ? selectedHotelId
+    : hotels[0]?.id ?? 'castilla';
+
+  const roomByNumero = useMemo(() => {
+    const map = new Map<string, Room>();
+    for (const r of rooms) {
+      map.set(r.numero.toLowerCase(), r);
+    }
+    return map;
+  }, [rooms]);
+
+  const roomById = useMemo(() => {
+    const map = new Map<string, Room>();
+    for (const r of rooms) {
+      map.set(r.id, r);
+    }
+    return map;
+  }, [rooms]);
+
+  const hotelSections = useMemo(
+    () => FLOOR_PLAN_SECTIONS.filter((sec) => sec.hotelId === activeHotelId),
+    [activeHotelId]
+  );
+
+  const visibleSections = useMemo(() => {
+    if (selectedSectionId === 'all') return hotelSections;
+    return hotelSections.filter((sec) => sec.id === selectedSectionId);
+  }, [hotelSections, selectedSectionId]);
+
   const roomsForHotel = useMemo(
-    () => rooms.filter((r) => r.hotelId === selectedHotelId),
-    [rooms, selectedHotelId]
+    () => rooms.filter((r) => r.hotelId === activeHotelId),
+    [rooms, activeHotelId]
   );
 
   const edificioOptions = useMemo(
@@ -113,24 +266,18 @@ export function FloorPlanView({
       .sort((a, b) => compareRoomNumbers(a.numero, b.numero));
   }, [roomsForHotel, activeEdificio, activePiso]);
 
-  // Group rooms by vista, keeping rooms inside each vista sorted numerically
   const roomsByVista = useMemo(() => {
     const map = new Map<string, Room[]>();
     for (const room of floorRooms) {
       const existing = map.get(room.vista);
-      if (existing) {
-        existing.push(room);
-      } else {
-        map.set(room.vista, [room]);
-      }
+      if (existing) existing.push(room);
+      else map.set(room.vista, [room]);
     }
-
     const preferred = PREFERRED_VIEW_ORDER[activeEdificio] ?? [];
     const entries = Array.from(map.entries()).map(([vista, list]) => ({
       vista,
       rooms: [...list].sort((a, b) => compareRoomNumbers(a.numero, b.numero)),
     }));
-
     entries.sort((a, b) => {
       const idxA = preferred.indexOf(a.vista);
       const idxB = preferred.indexOf(b.vista);
@@ -139,51 +286,28 @@ export function FloorPlanView({
       if (idxB !== -1) return 1;
       return a.vista.localeCompare(b.vista, 'es');
     });
-
     return entries;
   }, [floorRooms, activeEdificio]);
 
-  const floorStatusCounts = useMemo(() => {
-    const counts: Record<RoomStatus, number> = {
-      sucia: 0,
-      en_limpieza: 0,
-      limpia: 0,
-      inspeccionada: 0,
-      fuera_de_servicio: 0,
-    };
-    for (const room of floorRooms) {
-      counts[room.estado] += 1;
-    }
-    return counts;
-  }, [floorRooms]);
-
-  const selectedRoom = useMemo(
-    () => (selectedRoomId ? rooms.find((r) => r.id === selectedRoomId) ?? null : null),
-    [rooms, selectedRoomId]
-  );
-
-  const selectedRoomHistory = useMemo(
-    () => (selectedRoom ? historyByRoomId.get(selectedRoom.id) ?? [] : []),
-    [selectedRoom, historyByRoomId]
-  );
-
   const locatedRoom = useMemo(
-    () => (locatedRoomId ? rooms.find((r) => r.id === locatedRoomId) ?? null : null),
-    [rooms, locatedRoomId]
+    () => (locatedRoomId ? roomById.get(locatedRoomId) ?? null : null),
+    [roomById, locatedRoomId]
   );
 
   const searchMatches = useMemo(() => {
-    const query = roomSearchQuery.trim().toLowerCase();
-    if (!query) return [];
+    const rawQuery = roomSearchQuery.trim();
+    if (!rawQuery) return [];
+    const query = rawQuery.toLowerCase();
+    const padded = formatRoomNumber(rawQuery).toLowerCase();
     const exact: Room[] = [];
     const prefix: Room[] = [];
     const partial: Room[] = [];
 
     for (const r of rooms) {
       const num = r.numero.toLowerCase();
-      if (num === query) {
+      if (num === query || num === padded) {
         exact.push(r);
-      } else if (num.startsWith(query)) {
+      } else if (num.startsWith(query) || num.startsWith(padded)) {
         prefix.push(r);
       } else if (num.includes(query)) {
         partial.push(r);
@@ -197,12 +321,140 @@ export function FloorPlanView({
 
   const locateRoom = (room: Room) => {
     setSelectedHotelId(room.hotelId);
+    const sectionId = findRoomSectionId(room.numero);
+    setSelectedSectionId(sectionId ?? 'all');
     setSelectedEdificio(room.edificio);
     setSelectedPiso(String(room.piso));
     setLocatedRoomId(room.id);
     setRoomSearchQuery(room.numero);
     setSearchFocused(false);
     setSearchNotFound(null);
+  };
+
+  const handleRoomToggleForCall = async (room: Room) => {
+    if (!ownerId || inFlightRoomIdsRef.current.has(room.id)) return;
+    setCallsError(null);
+
+    const existing = callByRoomId.get(room.id);
+    inFlightRoomIdsRef.current.add(room.id);
+
+    try {
+      if (!existing) {
+        await addDailyCallDoc(ownerId, room.id, room.numero, selectedDate);
+        setCallPanelOpen(true);
+      } else if (existing.estado === 'pendiente') {
+        await deleteDailyCallDoc(existing.id);
+      } else {
+        // Answered or unanswered call: reveal panel so recorded results aren't accidentally erased
+        setCallPanelOpen(true);
+        setCallListFilter('todas');
+        callListSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    } catch {
+      setCallsError(`No se pudo actualizar la habitación ${room.numero} en la lista.`);
+    } finally {
+      inFlightRoomIdsRef.current.delete(room.id);
+    }
+  };
+
+  const handleSetCallStatus = async (item: DailyCallItem, nextStatus: DailyCallStatus) => {
+    if (item.estado === nextStatus) return;
+    setCallsError(null);
+    try {
+      await updateDailyCallDoc(item.id, { estado: nextStatus });
+    } catch {
+      setCallsError(`No se pudo cambiar el estado de la habitación ${item.roomNumber}.`);
+    }
+  };
+
+  const startEditCall = (item: DailyCallItem) => {
+    setEditError(null);
+    setEditingDraft({
+      id: item.id,
+      roomNumber: item.roomNumber,
+      fecha: item.fecha,
+      estado: item.estado,
+      nota: item.nota,
+    });
+  };
+
+  const handleSaveEditCall = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingDraft) return;
+    setEditError(null);
+
+    const paddedNum = formatRoomNumber(editingDraft.roomNumber.trim());
+    const matchedRoom = roomByNumero.get(paddedNum.toLowerCase());
+    if (!matchedRoom) {
+      setEditError(`La habitación "${editingDraft.roomNumber.trim()}" no existe en el catálogo.`);
+      return;
+    }
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(editingDraft.fecha)) {
+      setEditError('Selecciona una fecha válida.');
+      return;
+    }
+
+    if (
+      editingDraft.fecha === selectedDate &&
+      dailyCalls.some((c) => c.id !== editingDraft.id && c.roomId === matchedRoom.id)
+    ) {
+      setEditError(`La habitación ${matchedRoom.numero} ya está en la lista de ese día.`);
+      return;
+    }
+
+    setSavingEdit(true);
+    try {
+      await updateDailyCallDoc(editingDraft.id, {
+        roomId: matchedRoom.id,
+        roomNumber: matchedRoom.numero,
+        fecha: editingDraft.fecha,
+        estado: editingDraft.estado,
+        nota: editingDraft.nota.trim(),
+      });
+      setEditingDraft(null);
+    } catch (err) {
+      setEditError(
+        err instanceof Error ? err.message : 'No se pudieron guardar los cambios del registro.'
+      );
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleDeleteCall = async (item: DailyCallItem) => {
+    setCallsError(null);
+    if (editingDraft?.id === item.id) {
+      setEditingDraft(null);
+    }
+    try {
+      await deleteDailyCallDoc(item.id);
+    } catch {
+      setCallsError(`No se pudo quitar la habitación ${item.roomNumber} de la lista.`);
+    }
+  };
+
+  const handleClearAllCalls = async () => {
+    setCallsError(null);
+    try {
+      await clearDailyCallsDocs(dailyCalls.map((c) => c.id));
+      setEditingDraft(null);
+      setConfirmClearAll(false);
+    } catch {
+      setCallsError('No se pudo limpiar la lista de llamadas de esta fecha.');
+    }
+  };
+
+  const handleCopyNumbers = async () => {
+    const listToCopy = filteredCalls.map((c) => c.roomNumber).join(', ');
+    if (!listToCopy) return;
+    try {
+      await navigator.clipboard.writeText(listToCopy);
+      setCopiedNumbers(true);
+      window.setTimeout(() => setCopiedNumbers(false), 1800);
+    } catch {
+      setCallsError('No se pudieron copiar los números al portapapeles.');
+    }
   };
 
   const handleRoomSearchSubmit = (e: React.FormEvent) => {
@@ -213,7 +465,10 @@ export function FloorPlanView({
       setSearchNotFound(null);
       return;
     }
-    const exact = rooms.find((r) => r.numero.toLowerCase() === trimmed.toLowerCase());
+    const padded = formatRoomNumber(trimmed).toLowerCase();
+    const exact = rooms.find(
+      (r) => r.numero.toLowerCase() === trimmed.toLowerCase() || r.numero.toLowerCase() === padded
+    );
     const target = exact ?? searchMatches[0] ?? null;
     if (target) {
       locateRoom(target);
@@ -229,11 +484,11 @@ export function FloorPlanView({
     const frameId = window.requestAnimationFrame(() => {
       const el = roomCellRefs.current.get(locatedRoomId);
       if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
       }
     });
     return () => window.cancelAnimationFrame(frameId);
-  }, [locatedRoomId, selectedHotelId, activeEdificio, activePiso]);
+  }, [locatedRoomId, activeHotelId, selectedSectionId, displayMode, activeEdificio, activePiso]);
 
   if (loading) {
     return (
@@ -262,30 +517,469 @@ export function FloorPlanView({
     );
   }
 
-  const activeHotel = hotelById.get(selectedHotelId) ?? null;
+  const activeHotel = hotelById.get(activeHotelId) ?? null;
+  const locatedCall = locatedRoom ? callByRoomId.get(locatedRoom.id) ?? null : null;
 
   return (
     <div className="space-y-6">
-      {/* Header + Resort Reference Map Toggle */}
+      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div className="space-y-1">
-          <h2 className="text-2xl font-bold tracking-tight text-slate-900">Plano por Piso</h2>
+          <h2 className="text-2xl font-bold tracking-tight text-slate-900">
+            Plano de Habitaciones
+          </h2>
           <p className="text-sm text-slate-600">
-            Visualización de habitaciones ordenadas por número y agrupadas por orientación o vista.
+            Selecciona habitaciones para guardar la lista de llamadas por día y registrar si
+            respondieron o no.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowResortMap(true)}
-          className="inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
-        >
-          <MapIcon className="w-4 h-4" />
-          Plano general del complejo
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setCallPanelOpen((v) => !v)}
+            className={`inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+              dailyCalls.length > 0
+                ? 'bg-teal-800 text-white border-teal-900 hover:bg-teal-900'
+                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            <Phone className="w-3.5 h-3.5" />
+            <span>
+              Llamadas {isViewingToday ? 'hoy' : selectedDate} ({dailyCalls.length})
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowResortMap(true)}
+            className="inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <MapIcon className="w-4 h-4" />
+            Mapa del complejo
+          </button>
+        </div>
       </div>
 
-      {/* Room Locator Search + Cascading Floor Selectors */}
+      {/* Inline Action Error Banner */}
+      {callsError && (
+        <div className="bg-rose-50 border border-rose-200 rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-xs text-rose-900">
+          <span className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            {callsError}
+          </span>
+          <button
+            type="button"
+            onClick={() => setCallsError(null)}
+            aria-label="Cerrar aviso"
+            className="p-1 text-rose-700 hover:text-rose-950 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Day-Scoped Call List Panel with Date Switcher */}
+      {callPanelOpen && (
+        <section
+          ref={callListSectionRef}
+          aria-label="Lista de llamadas por día"
+          className="bg-white border border-slate-200 rounded-2xl overflow-hidden"
+        >
+          {/* Top Bar: Title + Date Selector + Actions */}
+          <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-800 flex items-center justify-center shrink-0">
+                <Phone className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 truncate">
+                  Lista de llamadas · {isViewingToday ? 'Hoy, ' : ''}
+                  {formatSpanishDate(selectedDate)}
+                </h3>
+                <p className="text-xs text-slate-500 font-mono tabular-nums">
+                  {dailyCalls.length === 0
+                    ? 'Sin habitaciones guardadas en esta fecha'
+                    : `${pendingCallsCount} pend. · ${answeredCallsCount} respondieron · ${unansweredCallsCount} no respondieron`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {/* Date Picker Navigation */}
+              <div className="inline-flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate((d) => shiftIsoDate(d, -1))}
+                  aria-label="Ver día anterior"
+                  className="p-1.5 rounded-md text-slate-600 hover:bg-white hover:text-slate-900 cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <div className="relative flex items-center">
+                  <Calendar className="w-3.5 h-3.5 text-slate-400 ml-1.5 pointer-events-none" />
+                  <input
+                    type="date"
+                    value={selectedDate}
+                    onChange={(e) => {
+                      if (e.target.value) setSelectedDate(e.target.value);
+                    }}
+                    aria-label="Seleccionar fecha de lista de llamadas"
+                    className="h-8 px-1.5 bg-transparent font-mono text-xs font-semibold text-slate-800 focus:outline-none cursor-pointer"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate((d) => shiftIsoDate(d, 1))}
+                  aria-label="Ver día siguiente"
+                  className="p-1.5 rounded-md text-slate-600 hover:bg-white hover:text-slate-900 cursor-pointer"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              {!isViewingToday && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate(todayIso)}
+                  className="h-9 px-3 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
+                >
+                  Ir a hoy
+                </button>
+              )}
+
+              {dailyCalls.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyNumbers()}
+                    className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    {copiedNumbers ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-700" />
+                        Copiados
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Copiar
+                      </>
+                    )}
+                  </button>
+
+                  {confirmClearAll ? (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleClearAllCalls()}
+                        className="h-9 px-3 rounded-lg bg-rose-700 text-white text-xs font-semibold hover:bg-rose-800 cursor-pointer"
+                      >
+                        Confirmar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearAll(false)}
+                        className="h-9 px-2.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearAll(true)}
+                      className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs font-medium text-rose-700 hover:bg-rose-50 hover:border-rose-200 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Limpiar
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+
+          {dailyCalls.length === 0 ? (
+            <div className="px-5 py-6 text-center text-xs text-slate-500">
+              Haz clic en cualquier habitación del plano inferior para agregarla a la lista de{' '}
+              <strong className="text-slate-700">
+                {isViewingToday ? 'hoy' : formatSpanishDate(selectedDate)}
+              </strong>
+              . Cada día se guarda por separado y puedes consultar o editar cualquier fecha.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {/* Outcome Filter Tabs */}
+              <div className="px-4 sm:px-5 py-2.5 bg-slate-50/70 flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'todas', label: `Todas (${dailyCalls.length})` },
+                    { id: 'pendiente', label: `Pendientes (${pendingCallsCount})` },
+                    { id: 'respondio', label: `Sí respondieron (${answeredCallsCount})` },
+                    { id: 'no_respondio', label: `No respondieron (${unansweredCallsCount})` },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setCallListFilter(tab.id)}
+                    className={`h-7 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                      callListFilter === tab.id
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {filteredCalls.length === 0 ? (
+                <p className="px-5 py-5 text-xs text-slate-500 text-center">
+                  No hay habitaciones en este filtro.
+                </p>
+              ) : (
+                <ul className="divide-y divide-slate-100 max-h-96 overflow-y-auto">
+                  {filteredCalls.map((item) => {
+                    const roomObj = roomById.get(item.roomId) ?? null;
+                    const hotelName = roomObj
+                      ? hotelById.get(roomObj.hotelId)?.nombre ?? roomObj.hotelId
+                      : '';
+                    const isEditing = editingDraft?.id === item.id;
+
+                    if (isEditing && editingDraft) {
+                      return (
+                        <li key={item.id} className="px-4 sm:px-5 py-3.5 bg-slate-50">
+                          <form onSubmit={handleSaveEditCall} className="space-y-3">
+                            {editError && (
+                              <p className="text-xs text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                                {editError}
+                              </p>
+                            )}
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                              <div className="space-y-1">
+                                <label className="block text-[11px] font-semibold text-slate-600">
+                                  Habitación
+                                </label>
+                                <input
+                                  type="text"
+                                  value={editingDraft.roomNumber}
+                                  onChange={(e) =>
+                                    setEditingDraft((d) =>
+                                      d ? { ...d, roomNumber: e.target.value } : d
+                                    )
+                                  }
+                                  placeholder="Ej. 2058 o 0416"
+                                  className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white font-mono text-xs font-semibold text-slate-900 focus:border-teal-700 focus:outline-none"
+                                  required
+                                />
+                              </div>
+
+                              <div className="space-y-1">
+                                <label className="block text-[11px] font-semibold text-slate-600">
+                                  Fecha
+                                </label>
+                                <input
+                                  type="date"
+                                  value={editingDraft.fecha}
+                                  onChange={(e) =>
+                                    setEditingDraft((d) =>
+                                      d ? { ...d, fecha: e.target.value } : d
+                                    )
+                                  }
+                                  className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
+                                  required
+                                />
+                              </div>
+
+                              <div className="space-y-1">
+                                <label className="block text-[11px] font-semibold text-slate-600">
+                                  Resultado
+                                </label>
+                                <select
+                                  value={editingDraft.estado}
+                                  onChange={(e) =>
+                                    setEditingDraft((d) =>
+                                      d
+                                        ? { ...d, estado: e.target.value as DailyCallStatus }
+                                        : d
+                                    )
+                                  }
+                                  className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
+                                >
+                                  <option value="pendiente">Pendiente</option>
+                                  <option value="respondio">Sí respondió</option>
+                                  <option value="no_respondio">No respondió</option>
+                                </select>
+                              </div>
+
+                              <div className="space-y-1">
+                                <label className="block text-[11px] font-semibold text-slate-600">
+                                  Nota
+                                </label>
+                                <input
+                                  type="text"
+                                  maxLength={DAILY_CALL_LIMITS.maxNoteLength}
+                                  value={editingDraft.nota}
+                                  onChange={(e) =>
+                                    setEditingDraft((d) =>
+                                      d ? { ...d, nota: e.target.value } : d
+                                    )
+                                  }
+                                  placeholder="Observación breve..."
+                                  className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingDraft(null);
+                                  setEditError(null);
+                                }}
+                                className="h-8 px-3 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                              >
+                                Cancelar
+                              </button>
+                              <button
+                                type="submit"
+                                disabled={savingEdit}
+                                className="h-8 px-4 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                              >
+                                {savingEdit ? 'Guardando...' : 'Guardar cambios'}
+                              </button>
+                            </div>
+                          </form>
+                        </li>
+                      );
+                    }
+
+                    const isAnswered = item.estado === 'respondio';
+                    const isUnanswered = item.estado === 'no_respondio';
+
+                    return (
+                      <li
+                        key={item.id}
+                        className={`px-4 sm:px-5 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3 transition-colors ${
+                          isAnswered
+                            ? 'bg-emerald-50/35'
+                            : isUnanswered
+                              ? 'bg-rose-50/35'
+                              : 'bg-white'
+                        }`}
+                      >
+                        <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (roomObj) locateRoom(roomObj);
+                            }}
+                            title="Ubicar en el plano"
+                            className={`h-9 min-w-[60px] px-2.5 rounded-lg border font-mono text-sm font-bold tabular-nums shrink-0 transition-colors cursor-pointer ${
+                              isAnswered
+                                ? 'bg-emerald-50 border-emerald-500 text-emerald-900 hover:bg-emerald-100'
+                                : isUnanswered
+                                  ? 'bg-rose-50 border-rose-400 text-rose-900 hover:bg-rose-100'
+                                  : 'bg-teal-700 border-teal-800 text-white hover:bg-teal-800'
+                            }`}
+                          >
+                            {item.roomNumber}
+                          </button>
+
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="text-xs font-semibold text-slate-900 truncate">
+                              {roomObj
+                                ? `${hotelName} · ${roomObj.edificio} · Piso ${roomObj.piso} · ${roomObj.vista}`
+                                : `Habitación ${item.roomNumber}`}
+                            </p>
+                            {item.nota ? (
+                              <p className="text-xs text-slate-600">{item.nota}</p>
+                            ) : (
+                              <p className="text-[11px] text-slate-400">Sin nota</p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                          {/* Outcome Segmented Controls */}
+                          <div
+                            className="inline-flex items-center p-0.5 bg-slate-100 rounded-lg border border-slate-200"
+                            role="group"
+                            aria-label={`Resultado de llamada habitación ${item.roomNumber}`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => void handleSetCallStatus(item, 'pendiente')}
+                              className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                                item.estado === 'pendiente'
+                                  ? 'bg-teal-700 text-white shadow-xs'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              <Phone className="w-3 h-3" />
+                              Pendiente
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleSetCallStatus(item, 'respondio')}
+                              className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                                isAnswered
+                                  ? 'bg-emerald-600 text-white shadow-xs'
+                                  : 'text-slate-600 hover:text-emerald-800'
+                              }`}
+                            >
+                              <Check className="w-3 h-3" />
+                              Sí respondió
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleSetCallStatus(item, 'no_respondio')}
+                              className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                                isUnanswered
+                                  ? 'bg-rose-600 text-white shadow-xs'
+                                  : 'text-slate-600 hover:text-rose-800'
+                              }`}
+                            >
+                              <PhoneOff className="w-3 h-3" />
+                              No respondió
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => startEditCall(item)}
+                            aria-label={`Editar llamada de habitación ${item.roomNumber}`}
+                            title="Editar"
+                            className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteCall(item)}
+                            aria-label={`Quitar habitación ${item.roomNumber} de la lista`}
+                            title="Eliminar"
+                            className="p-2 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Controls & Search */}
       <section className="bg-white border border-slate-200 rounded-xl p-4 space-y-4">
         {/* Global Room Search Bar */}
         <div className="space-y-2.5 pb-4 border-b border-slate-100">
@@ -307,7 +1001,7 @@ export function FloorPlanView({
                     setLocatedRoomId(null);
                   }
                 }}
-                placeholder="Buscar habitación en el plano (ej. 4124, 5101, 4097)..."
+                placeholder="Buscar habitación (ej. 2058, 1055, 0416, 1423, 2821)..."
                 aria-label="Buscar habitación para ubicarla en el plano"
                 className="w-full h-10 pl-9 pr-9 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-teal-700 focus:outline-none"
               />
@@ -326,7 +1020,7 @@ export function FloorPlanView({
                 </button>
               )}
 
-              {/* Live Search Suggestions Dropdown */}
+              {/* Live Search Suggestions */}
               {searchFocused && roomSearchQuery.trim().length > 0 && (
                 <div className="absolute left-0 right-0 top-full mt-1.5 z-30 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden">
                   {searchMatches.length === 0 ? (
@@ -337,7 +1031,7 @@ export function FloorPlanView({
                     <ul className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
                       {searchMatches.map((match) => {
                         const matchHotel = hotelById.get(match.hotelId)?.nombre ?? match.hotelId;
-                        const matchMeta = ROOM_STATUS_META[match.estado];
+                        const matchCall = callByRoomId.get(match.id);
                         return (
                           <li key={match.id}>
                             <button
@@ -360,12 +1054,23 @@ export function FloorPlanView({
                                 </p>
                               </div>
                               <span
-                                className={`inline-flex items-center gap-1.5 text-[11px] font-semibold shrink-0 ${matchMeta.textClass}`}
+                                className={`text-[11px] font-semibold shrink-0 ${
+                                  matchCall?.estado === 'respondio'
+                                    ? 'text-emerald-700'
+                                    : matchCall?.estado === 'no_respondio'
+                                      ? 'text-rose-700'
+                                      : matchCall
+                                        ? 'text-teal-800'
+                                        : 'text-slate-500'
+                                }`}
                               >
-                                <span
-                                  className={`w-2 h-2 rounded-full ${matchMeta.swatchClass}`}
-                                />
-                                {matchMeta.shortLabel}
+                                {matchCall?.estado === 'respondio'
+                                  ? 'Sí respondió'
+                                  : matchCall?.estado === 'no_respondio'
+                                    ? 'No respondió'
+                                    : matchCall
+                                      ? 'Pendiente'
+                                      : 'Ubicar'}
                               </span>
                             </button>
                           </li>
@@ -394,13 +1099,12 @@ export function FloorPlanView({
           )}
 
           {locatedRoom && (
-            <div className="flex flex-wrap items-center justify-between gap-3 bg-teal-50/70 border border-teal-700/30 rounded-lg px-3.5 py-2.5">
-              <div className="flex items-start sm:items-center gap-2 text-xs text-teal-950">
-                <MapPin className="w-4 h-4 text-teal-700 shrink-0 mt-0.5 sm:mt-0" />
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 border border-slate-300 rounded-lg px-3.5 py-2.5">
+              <div className="flex items-start sm:items-center gap-2 text-xs text-slate-900">
+                <MapPin className="w-4 h-4 text-slate-700 shrink-0 mt-0.5 sm:mt-0" />
                 <span>
                   Habitación{' '}
-                  <strong className="font-mono tabular-nums">{locatedRoom.numero}</strong> ubicada
-                  en{' '}
+                  <strong className="font-mono tabular-nums">{locatedRoom.numero}</strong> ·{' '}
                   <strong>
                     {hotelById.get(locatedRoom.hotelId)?.nombre ?? locatedRoom.hotelId}
                   </strong>{' '}
@@ -411,10 +1115,25 @@ export function FloorPlanView({
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setSelectedRoomId(locatedRoom.id)}
-                  className="px-2.5 py-1 text-xs font-semibold text-teal-900 bg-white border border-teal-700/30 rounded-md hover:bg-teal-50 cursor-pointer"
+                  onClick={() => void handleRoomToggleForCall(locatedRoom)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors cursor-pointer ${
+                    locatedCall?.estado === 'respondio'
+                      ? 'bg-emerald-50 text-emerald-900 border-emerald-500'
+                      : locatedCall?.estado === 'no_respondio'
+                        ? 'bg-rose-50 text-rose-900 border-rose-400'
+                        : locatedCall
+                          ? 'bg-teal-700 text-white border-teal-800 hover:bg-teal-800'
+                          : 'bg-slate-900 text-white border-slate-900 hover:bg-slate-800'
+                  }`}
                 >
-                  Ver detalle
+                  <Phone className="w-3 h-3" />
+                  {locatedCall?.estado === 'respondio'
+                    ? 'Sí respondió'
+                    : locatedCall?.estado === 'no_respondio'
+                      ? 'No respondió'
+                      : locatedCall
+                        ? 'Quitar de la lista'
+                        : `Agregar al ${isViewingToday ? 'día de hoy' : selectedDate}`}
                 </button>
                 <button
                   type="button"
@@ -423,7 +1142,7 @@ export function FloorPlanView({
                     setRoomSearchQuery('');
                   }}
                   aria-label="Cerrar ubicación resaltada"
-                  className="p-1 text-teal-800 hover:text-teal-950 cursor-pointer"
+                  className="p-1 text-slate-600 hover:text-slate-950 cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -432,164 +1151,418 @@ export function FloorPlanView({
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="space-y-1">
-            <label className="block text-xs font-semibold text-slate-600">Hotel</label>
-            <select
-              value={selectedHotelId}
-              onChange={(e) => {
-                setSelectedHotelId(e.target.value);
-                setSelectedEdificio('');
-                setSelectedPiso('');
-                setSelectedRoomId(null);
-                setLocatedRoomId(null);
-              }}
-              aria-label="Seleccionar hotel para plano por piso"
-              className="w-full h-10 px-3 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 focus:border-teal-700 focus:outline-none"
-            >
-              {hotels.map((h) => {
-                const count = rooms.filter((r) => r.hotelId === h.id).length;
-                return (
-                  <option key={h.id} value={h.id}>
-                    {h.nombre} ({count}/{h.totalRooms})
-                  </option>
-                );
-              })}
-            </select>
+        {/* Hotel Selector + Display Mode Switcher */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {hotels.map((h) => {
+              const isSelected = h.id === activeHotelId;
+              const roomCount = rooms.filter((r) => r.hotelId === h.id).length;
+              return (
+                <button
+                  key={h.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedHotelId(h.id);
+                    setSelectedSectionId('all');
+                    setSelectedEdificio('');
+                    setSelectedPiso('');
+                    setLocatedRoomId(null);
+                  }}
+                  className={`inline-flex items-center gap-2 h-10 px-4 rounded-lg text-sm font-semibold border transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <Building2 className="w-4 h-4 shrink-0" />
+                  <span>{h.nombre}</span>
+                  <span
+                    className={`font-mono text-xs tabular-nums ${
+                      isSelected ? 'text-slate-300' : 'text-slate-400'
+                    }`}
+                  >
+                    {roomCount}
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
-          <div className="space-y-1">
-            <label className="block text-xs font-semibold text-slate-600">Edificio</label>
-            <select
-              value={activeEdificio}
-              onChange={(e) => {
-                setSelectedEdificio(e.target.value);
-                setSelectedPiso('');
-                setSelectedRoomId(null);
-              }}
-              disabled={edificioOptions.length === 0}
-              aria-label="Seleccionar edificio para plano por piso"
-              className="w-full h-10 px-3 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 focus:border-teal-700 focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
+          <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg self-start md:self-auto">
+            <button
+              type="button"
+              onClick={() => setDisplayMode('elevation')}
+              className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                displayMode === 'elevation'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              {edificioOptions.length === 0 ? (
-                <option value="">Sin edificios cargados</option>
-              ) : (
-                edificioOptions.map((ed) => (
-                  <option key={ed} value={ed}>
-                    {ed}
-                  </option>
-                ))
-              )}
-            </select>
-          </div>
-
-          <div className="space-y-1">
-            <label className="block text-xs font-semibold text-slate-600">Piso</label>
-            <select
-              value={activePiso}
-              onChange={(e) => {
-                setSelectedPiso(e.target.value);
-                setSelectedRoomId(null);
-              }}
-              disabled={pisoOptions.length === 0}
-              aria-label="Seleccionar piso"
-              className="w-full h-10 px-3 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 focus:border-teal-700 focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
+              <Layers className="w-3.5 h-3.5" />
+              Plano completo
+            </button>
+            <button
+              type="button"
+              onClick={() => setDisplayMode('floor')}
+              className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                displayMode === 'floor'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              {pisoOptions.length === 0 ? (
-                <option value="">Sin pisos cargados</option>
-              ) : (
-                pisoOptions.map((p) => (
-                  <option key={p} value={String(p)}>
-                    Piso {p}
-                  </option>
-                ))
-              )}
-            </select>
+              <Grid2x2 className="w-3.5 h-3.5" />
+              Por piso
+            </button>
           </div>
         </div>
 
-        {/* Quick Floor Stepper Bar when multiple floors exist */}
-        {pisoOptions.length > 1 && (
+        {/* Section Filter Pills (Elevation mode) */}
+        {displayMode === 'elevation' && hotelSections.length > 0 && (
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 pt-1 border-t border-slate-100">
-            <span className="text-[11px] font-medium text-slate-500 mr-1 shrink-0">Pisos:</span>
-            {pisoOptions.map((p) => {
-              const isCurrent = String(p) === activePiso;
+            <button
+              type="button"
+              onClick={() => setSelectedSectionId('all')}
+              className={`h-8 px-3 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                selectedSectionId === 'all'
+                  ? 'bg-teal-800 text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              Todos los planos ({hotelSections.length})
+            </button>
+            {hotelSections.map((sec) => {
+              const isActive = selectedSectionId === sec.id;
               return (
                 <button
-                  key={p}
+                  key={sec.id}
                   type="button"
-                  onClick={() => {
-                    setSelectedPiso(String(p));
-                    setSelectedRoomId(null);
-                  }}
-                  className={`min-w-[38px] h-8 px-2.5 rounded-lg font-mono text-xs font-semibold transition-colors shrink-0 cursor-pointer ${
-                    isCurrent
-                      ? 'bg-slate-900 text-white'
+                  onClick={() => setSelectedSectionId(sec.id)}
+                  className={`h-8 px-3 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-teal-800 text-white'
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                   }`}
                 >
-                  P{p}
+                  {sec.shortLabel}
                 </button>
               );
             })}
           </div>
         )}
-      </section>
 
-      {/* Color Legend Bar */}
-      <section
-        aria-label="Leyenda de estados"
-        className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3"
-      >
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-          {ROOM_STATUS_ORDER.map((status) => {
-            const meta = ROOM_STATUS_META[status];
-            return (
-              <div key={status} className="inline-flex items-center gap-2 text-xs text-slate-700">
-                <span className={`w-3 h-3 rounded-sm shrink-0 ${meta.swatchClass}`} />
-                <span className="font-medium">{meta.label}</span>
-                {floorRooms.length > 0 && (
-                  <span className="font-mono text-slate-500 tabular-nums">
-                    ({floorStatusCounts[status]})
-                  </span>
-                )}
+        {/* Building & Floor Selectors (Single Floor mode) */}
+        {displayMode === 'floor' && (
+          <div className="space-y-3 pt-2 border-t border-slate-100">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-slate-600">Edificio</label>
+                <select
+                  value={activeEdificio}
+                  onChange={(e) => {
+                    setSelectedEdificio(e.target.value);
+                    setSelectedPiso('');
+                  }}
+                  disabled={edificioOptions.length === 0}
+                  aria-label="Seleccionar edificio"
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 focus:border-teal-700 focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
+                >
+                  {edificioOptions.map((ed) => (
+                    <option key={ed} value={ed}>
+                      {ed}
+                    </option>
+                  ))}
+                </select>
               </div>
-            );
-          })}
-        </div>
 
-        {floorRooms.length > 0 && (
-          <span className="font-mono text-xs font-semibold text-slate-700 tabular-nums">
-            {floorRooms.length} habitaciones en piso {activePiso}
-          </span>
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-slate-600">Piso</label>
+                <select
+                  value={activePiso}
+                  onChange={(e) => {
+                    setSelectedPiso(e.target.value);
+                  }}
+                  disabled={pisoOptions.length === 0}
+                  aria-label="Seleccionar piso"
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 focus:border-teal-700 focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
+                >
+                  {pisoOptions.map((p) => (
+                    <option key={p} value={String(p)}>
+                      Piso {p}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {pisoOptions.length > 1 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                <span className="text-[11px] font-medium text-slate-500 mr-1 shrink-0">Pisos:</span>
+                {pisoOptions.map((p) => {
+                  const isCurrent = String(p) === activePiso;
+                  return (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => setSelectedPiso(String(p))}
+                      className={`min-w-[38px] h-8 px-2.5 rounded-lg font-mono text-xs font-semibold transition-colors shrink-0 cursor-pointer ${
+                        isCurrent
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      P{p}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         )}
       </section>
 
-      {/* Main Floor Grid or Empty State */}
-      {roomsForHotel.length === 0 && activeHotel ? (
-        <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-4">
-          <BedDouble className="w-9 h-9 text-slate-400 mx-auto" />
-          <div className="space-y-1 max-w-md mx-auto">
-            <h3 className="text-base font-bold text-slate-900">
-              {activeHotel.nombre} aún no tiene plano cargado
-            </h3>
-            <p className="text-sm text-slate-600">
-              Este hotel tiene registradas{' '}
-              <span className="font-mono font-semibold">0 de {activeHotel.totalRooms}</span>{' '}
-              habitaciones. Agrega habitaciones o importa un CSV en el Catálogo para visualizar su
-              plano por piso.
-            </p>
-          </div>
-          {onGoToCatalog && (
-            <button
-              type="button"
-              onClick={onGoToCatalog}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
-            >
-              Ir al Catálogo de Habitaciones
-            </button>
-          )}
+      {/* Minimal Architectural Legend */}
+      <section
+        aria-label="Leyenda del plano"
+        className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600"
+      >
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+          <span className="inline-flex items-center gap-2">
+            <span className="w-5 h-4 rounded-sm border border-slate-300 bg-white inline-block" />
+            <span>Sin seleccionar</span>
+          </span>
+          <span className="inline-flex items-center gap-2">
+            <span className="w-5 h-4 rounded-sm border border-teal-800 bg-teal-700 text-white inline-flex items-center justify-center">
+              <Phone className="w-2.5 h-2.5" />
+            </span>
+            <span>Pendiente</span>
+          </span>
+          <span className="inline-flex items-center gap-2">
+            <span className="w-5 h-4 rounded-sm border border-emerald-500 bg-emerald-50 text-emerald-800 inline-flex items-center justify-center">
+              <Check className="w-2.5 h-2.5" />
+            </span>
+            <span>Sí respondió</span>
+          </span>
+          <span className="inline-flex items-center gap-2">
+            <span className="w-5 h-4 rounded-sm border border-rose-400 bg-rose-50 text-rose-800 inline-flex items-center justify-center">
+              <PhoneOff className="w-2.5 h-2.5" />
+            </span>
+            <span>No respondió</span>
+          </span>
+          <span className="inline-flex items-center gap-2">
+            <span className="w-5 h-4 rounded-sm border border-dashed border-slate-300 bg-slate-50 text-[10px] font-bold text-slate-400 inline-flex items-center justify-center">
+              E
+            </span>
+            <span>Escaleras</span>
+          </span>
         </div>
+
+        <span className="font-mono text-xs text-slate-500 tabular-nums">
+          {activeHotel?.nombre ?? activeHotelId} ·{' '}
+          {displayMode === 'elevation'
+            ? `${visibleSections.reduce((acc, s) => acc + countSectionRooms(s), 0)} hab.`
+            : `${floorRooms.length} hab. en piso ${activePiso}`}
+        </span>
+      </section>
+
+      {/* Main Content: Clean Schematic Elevation (No Image Background) */}
+      {displayMode === 'elevation' ? (
+        visibleSections.length === 0 ? (
+          <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-4">
+            <BedDouble className="w-9 h-9 text-slate-400 mx-auto" />
+            <div className="space-y-1 max-w-md mx-auto">
+              <h3 className="text-base font-bold text-slate-900">
+                {activeHotel?.nombre ?? 'Este hotel'} aún no tiene plano esquemático cargado
+              </h3>
+              <p className="text-sm text-slate-600">
+                Agrega habitaciones o selecciona Castilla o Moro para visualizar los planos limpios.
+              </p>
+            </div>
+            {onGoToCatalog && (
+              <button
+                type="button"
+                onClick={onGoToCatalog}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+              >
+                Ir al Catálogo de Habitaciones
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-6">
+            {visibleSections.map((section) => {
+              const firstWingRows = section.wings[0]?.rows ?? [];
+              const sectionRoomCount = countSectionRooms(section);
+              return (
+                <section
+                  key={section.id}
+                  className="bg-white border border-slate-200 rounded-2xl overflow-hidden"
+                >
+                  {/* Section Title Bar */}
+                  <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-baseline justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <h3 className="text-sm sm:text-base font-bold text-slate-900 tracking-tight">
+                        {section.title}
+                      </h3>
+                      {section.footnote && (
+                        <p className="text-[11px] text-slate-500">{section.footnote}</p>
+                      )}
+                    </div>
+                    <span className="font-mono text-xs text-slate-500 tabular-nums">
+                      {sectionRoomCount} habitaciones
+                    </span>
+                  </div>
+
+                  {/* Pure Schematic Grid Surface (floor labels scroll together with rooms) */}
+                  <div className="p-4 sm:p-5 overflow-x-auto bg-white">
+                    <div className="inline-flex flex-col gap-1 min-w-max">
+                      {/* Wing Header Row */}
+                      <div className="flex items-end gap-5 pb-1.5">
+                        {section.showFloorLabels && (
+                          <div className="w-11 shrink-0 pr-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 text-center">
+                            Piso
+                          </div>
+                        )}
+                        {section.wings.map((wing) => (
+                          <div
+                            key={wing.id}
+                            className="shrink-0"
+                            style={{ width: `${wing.columns * 56 + (wing.columns - 1) * 4}px` }}
+                          >
+                            <div className="flex items-baseline justify-between gap-2 border-b border-slate-200 pb-1">
+                              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700 truncate">
+                                {wing.title}
+                              </span>
+                              {wing.subtitle && (
+                                <span className="text-[10px] font-semibold text-teal-800 whitespace-nowrap">
+                                  {wing.subtitle}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Floor Rows */}
+                      {firstWingRows.map((_, rowIdx) => {
+                        const piso = firstWingRows[rowIdx].piso;
+                        return (
+                          <div key={piso} className="flex items-center gap-5">
+                            {section.showFloorLabels && (
+                              <div className="w-11 h-9 shrink-0 pr-1 flex items-center justify-center font-mono text-xs font-bold text-slate-500 tabular-nums">
+                                {piso}
+                              </div>
+                            )}
+
+                            {section.wings.map((wing) => {
+                              const row = wing.rows[rowIdx];
+                              return (
+                                <div
+                                  key={`${wing.id}-${piso}`}
+                                  className="flex items-center gap-1 shrink-0"
+                                >
+                                  {row.cells.map((cell, colIdx) => {
+                                    if (cell === null) {
+                                      return (
+                                        <div
+                                          key={`${wing.id}-${piso}-empty-${colIdx}`}
+                                          className="w-[56px] h-9 shrink-0"
+                                          aria-hidden="true"
+                                        />
+                                      );
+                                    }
+
+                                    if (cell === 'E') {
+                                      return (
+                                        <div
+                                          key={`${wing.id}-${piso}-stair-${colIdx}`}
+                                          title="Escaleras"
+                                          className="w-[56px] h-9 shrink-0 rounded-md border border-dashed border-slate-300 bg-slate-50 flex items-center justify-center font-mono text-xs font-bold text-slate-400 select-none"
+                                        >
+                                          E
+                                        </div>
+                                      );
+                                    }
+
+                                    const roomObj = roomByNumero.get(cell.toLowerCase()) ?? null;
+                                    const callItem = roomObj
+                                      ? callByRoomId.get(roomObj.id) ?? null
+                                      : null;
+                                    const isLocated =
+                                      roomObj !== null && locatedRoomId === roomObj.id;
+                                    const isPendingCall = callItem?.estado === 'pendiente';
+                                    const isAnswered = callItem?.estado === 'respondio';
+                                    const isUnanswered = callItem?.estado === 'no_respondio';
+
+                                    return (
+                                      <button
+                                        key={`${wing.id}-${piso}-${cell}`}
+                                        ref={(node) => {
+                                          if (!roomObj) return;
+                                          if (node) {
+                                            roomCellRefs.current.set(roomObj.id, node);
+                                          } else {
+                                            roomCellRefs.current.delete(roomObj.id);
+                                          }
+                                        }}
+                                        type="button"
+                                        onClick={() => {
+                                          if (roomObj) void handleRoomToggleForCall(roomObj);
+                                        }}
+                                        disabled={!roomObj}
+                                        title={
+                                          roomObj
+                                            ? isAnswered
+                                              ? `${roomObj.numero} · Sí respondió`
+                                              : isUnanswered
+                                                ? `${roomObj.numero} · No respondió`
+                                                : isPendingCall
+                                                  ? `${roomObj.numero} · Pendiente (clic para quitar)`
+                                                  : `${roomObj.numero} · ${roomObj.edificio} · Piso ${roomObj.piso} · ${roomObj.vista} (clic para agregar)`
+                                            : `Habitación ${cell}`
+                                        }
+                                        aria-pressed={Boolean(callItem)}
+                                        className={`relative w-[56px] h-9 shrink-0 rounded-md border font-mono text-xs font-semibold tabular-nums flex items-center justify-center gap-0.5 transition-all ${
+                                          isPendingCall
+                                            ? 'bg-teal-700 text-white border-teal-800 hover:bg-teal-800 cursor-pointer'
+                                            : isAnswered
+                                              ? 'bg-emerald-50 text-emerald-900 border-emerald-500 hover:bg-emerald-100 cursor-pointer'
+                                              : isUnanswered
+                                                ? 'bg-rose-50 text-rose-900 border-rose-400 hover:bg-rose-100 cursor-pointer'
+                                                : roomObj
+                                                  ? 'bg-white text-slate-800 border-slate-300 hover:border-teal-700 hover:bg-teal-50/70 hover:text-teal-950 cursor-pointer'
+                                                  : 'bg-slate-50 text-slate-400 border-slate-200 cursor-default'
+                                        } ${
+                                          isLocated
+                                            ? 'ring-2 ring-slate-900 ring-offset-1 shadow-sm scale-[1.04] z-10'
+                                            : ''
+                                        }`}
+                                      >
+                                        {isPendingCall && (
+                                          <Phone className="w-2.5 h-2.5 shrink-0 opacity-90" />
+                                        )}
+                                        {isAnswered && (
+                                          <Check className="w-2.5 h-2.5 shrink-0 text-emerald-700" />
+                                        )}
+                                        {isUnanswered && (
+                                          <PhoneOff className="w-2.5 h-2.5 shrink-0 text-rose-700" />
+                                        )}
+                                        <span>{cell}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        )
       ) : roomsByVista.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500">
           No hay habitaciones cargadas en este piso.
@@ -615,57 +1588,42 @@ export function FloorPlanView({
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-2.5">
+              <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-7 lg:grid-cols-9 xl:grid-cols-11 gap-2">
                 {vistaRooms.map((room) => {
-                  const meta = ROOM_STATUS_META[room.estado];
-                  const assignedCamId = assignmentByRoomId.get(room.id);
-                  const assignedCam = assignedCamId ? camaristaById.get(assignedCamId) : null;
-                  const isSelected = selectedRoomId === room.id;
+                  const callItem = callByRoomId.get(room.id) ?? null;
                   const isLocated = locatedRoomId === room.id;
-
+                  const isPendingCall = callItem?.estado === 'pendiente';
+                  const isAnswered = callItem?.estado === 'respondio';
+                  const isUnanswered = callItem?.estado === 'no_respondio';
                   return (
                     <button
                       key={room.id}
                       ref={(node) => {
-                        if (node) {
-                          roomCellRefs.current.set(room.id, node);
-                        } else {
-                          roomCellRefs.current.delete(room.id);
-                        }
+                        if (node) roomCellRefs.current.set(room.id, node);
+                        else roomCellRefs.current.delete(room.id);
                       }}
                       type="button"
-                      onClick={() => setSelectedRoomId(room.id)}
-                      className={`text-left min-h-[82px] p-3 rounded-xl border transition-all flex flex-col justify-between gap-2 cursor-pointer ${
-                        meta.cellClass
+                      aria-pressed={Boolean(callItem)}
+                      onClick={() => void handleRoomToggleForCall(room)}
+                      className={`h-12 rounded-lg border font-mono text-sm font-bold tabular-nums flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                        isPendingCall
+                          ? 'bg-teal-700 text-white border-teal-800 hover:bg-teal-800'
+                          : isAnswered
+                            ? 'bg-emerald-50 text-emerald-900 border-emerald-500 hover:bg-emerald-100'
+                            : isUnanswered
+                              ? 'bg-rose-50 text-rose-900 border-rose-400 hover:bg-rose-100'
+                              : 'bg-white text-slate-800 border-slate-300 hover:border-teal-700 hover:bg-teal-50/70 hover:text-teal-950'
                       } ${
                         isLocated
-                          ? 'ring-2 ring-teal-700 ring-offset-2 shadow-md'
-                          : isSelected
-                            ? meta.cellSelectedRing
-                            : ''
+                          ? 'ring-2 ring-slate-900 ring-offset-1 shadow-sm'
+                          : ''
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="inline-flex items-center gap-1 font-mono text-base font-bold tabular-nums">
-                          {isLocated && (
-                            <MapPin className="w-3.5 h-3.5 text-teal-800 shrink-0" />
-                          )}
-                          {room.numero}
-                        </span>
-                        <span
-                          className={`w-2.5 h-2.5 rounded-full shrink-0 ${meta.swatchClass}`}
-                          aria-hidden="true"
-                        />
-                      </div>
-
-                      <div className="space-y-0.5">
-                        <p className="text-[11px] font-semibold leading-tight truncate">
-                          {meta.label}
-                        </p>
-                        <p className="text-[10px] opacity-80 truncate">
-                          {assignedCam ? getShortCamaristaName(assignedCam.nombre) : 'Sin asignar'}
-                        </p>
-                      </div>
+                      {isPendingCall && <Phone className="w-3.5 h-3.5 shrink-0" />}
+                      {isAnswered && <Check className="w-3.5 h-3.5 shrink-0 text-emerald-700" />}
+                      {isUnanswered && <PhoneOff className="w-3.5 h-3.5 shrink-0 text-rose-700" />}
+                      {!callItem && isLocated && <MapPin className="w-3.5 h-3.5 shrink-0" />}
+                      {room.numero}
                     </button>
                   );
                 })}
@@ -675,176 +1633,7 @@ export function FloorPlanView({
         </div>
       )}
 
-      {/* Room Detail Slide-Over Panel */}
-      {selectedRoom && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-slate-950/40"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="floor-room-detail-title"
-        >
-          <div
-            className="flex-1"
-            onClick={() => setSelectedRoomId(null)}
-            aria-hidden="true"
-          />
-          <aside className="w-full max-w-md bg-white h-full border-l border-slate-200 shadow-2xl flex flex-col overflow-hidden">
-            {/* Drawer Header */}
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
-              <div>
-                <p className="text-[11px] font-medium text-slate-500">
-                  {hotelById.get(selectedRoom.hotelId)?.nombre ?? selectedRoom.hotelId} ·{' '}
-                  {selectedRoom.edificio}
-                </p>
-                <h3
-                  id="floor-room-detail-title"
-                  className="text-xl font-bold font-mono text-slate-900 tabular-nums"
-                >
-                  Habitación {selectedRoom.numero}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedRoomId(null)}
-                aria-label="Cerrar panel de habitación"
-                className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Drawer Body */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-6">
-              {/* Metadata summary */}
-              <div className="grid grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-xs">
-                <div>
-                  <span className="text-slate-500 block">Piso</span>
-                  <span className="font-mono font-bold text-slate-900">
-                    Piso {selectedRoom.piso}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-slate-500 block">Vista</span>
-                  <span className="font-semibold text-slate-900">{selectedRoom.vista}</span>
-                </div>
-                <div className="col-span-2 pt-2 border-t border-slate-200 flex items-center justify-between">
-                  <span className="text-slate-500">Estado actual</span>
-                  <span
-                    className={`inline-flex items-center gap-1.5 font-semibold ${
-                      ROOM_STATUS_META[selectedRoom.estado].textClass
-                    }`}
-                  >
-                    <span
-                      className={`w-2.5 h-2.5 rounded-full ${
-                        ROOM_STATUS_META[selectedRoom.estado].swatchClass
-                      }`}
-                    />
-                    {ROOM_STATUS_META[selectedRoom.estado].label}
-                  </span>
-                </div>
-              </div>
-
-              {/* One-tap Status Controls */}
-              <div className="space-y-2.5">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Cambiar estado
-                </h4>
-                <div className="grid grid-cols-1 gap-2">
-                  {ROOM_STATUS_ORDER.map((status) => {
-                    const meta = ROOM_STATUS_META[status];
-                    const isActive = selectedRoom.estado === status;
-                    return (
-                      <button
-                        key={status}
-                        type="button"
-                        onClick={() => void changeRoomStatus(selectedRoom.id, status)}
-                        className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border text-sm font-semibold flex items-center justify-between transition-colors cursor-pointer ${
-                          isActive
-                            ? meta.buttonActiveClass
-                            : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50'
-                        }`}
-                      >
-                        <span className="inline-flex items-center gap-2.5">
-                          <span
-                            className={`w-2.5 h-2.5 rounded-full ${
-                              isActive ? 'bg-white' : meta.swatchClass
-                            }`}
-                          />
-                          {meta.label}
-                        </span>
-                        {isActive && <span className="text-xs font-medium opacity-90">Actual</span>}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Camarista Assignment */}
-              <div className="space-y-2">
-                <label
-                  htmlFor="floor-detail-camarista"
-                  className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500"
-                >
-                  <UserCheck className="w-3.5 h-3.5" />
-                  Camarista asignada
-                </label>
-                <select
-                  id="floor-detail-camarista"
-                  value={assignmentByRoomId.get(selectedRoom.id) ?? ''}
-                  onChange={(e) =>
-                    void assignCamarista(
-                      selectedRoom.id,
-                      e.target.value === '' ? null : e.target.value
-                    )
-                  }
-                  className="w-full h-11 px-3 text-sm bg-white border border-slate-300 rounded-xl text-slate-900 focus:border-teal-700 focus:outline-none"
-                >
-                  <option value="">Sin camarista asignada</option>
-                  {camaristas.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.nombre}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Status Change History */}
-              <div className="space-y-2.5">
-                <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500">
-                  <Clock className="w-3.5 h-3.5" />
-                  Historial de cambios de estado
-                </h4>
-                {selectedRoomHistory.length === 0 ? (
-                  <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
-                    Aún no hay cambios de estado registrados para esta habitación.
-                  </p>
-                ) : (
-                  <ul className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden bg-white">
-                    {selectedRoomHistory.map((entry) => (
-                      <li key={entry.id} className="px-3.5 py-2.5 space-y-1">
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="font-medium text-slate-800">
-                            {ROOM_STATUS_META[entry.previousStatus].label}{' '}
-                            <span className="text-slate-400">→</span>{' '}
-                            <span className={ROOM_STATUS_META[entry.newStatus].textClass}>
-                              {ROOM_STATUS_META[entry.newStatus].label}
-                            </span>
-                          </span>
-                        </div>
-                        <p className="font-mono text-[11px] text-slate-500 tabular-nums">
-                          {formatHistoryDate(entry.timestamp)}
-                        </p>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </div>
-          </aside>
-        </div>
-      )}
-
-      {/* Reference Resort Distribution Image Modal */}
+      {/* Optional Reference Resort Map Modal */}
       {showResortMap && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60"
@@ -859,7 +1648,7 @@ export function FloorPlanView({
                   Distribución general del complejo
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Referencia visual de La Marina, El Moro, Castilla y Granada
+                  Referencia visual de ubicación de edificios y áreas comunes
                 </p>
               </div>
               <button
@@ -874,7 +1663,7 @@ export function FloorPlanView({
             <div className="p-4 bg-slate-50 max-h-[78vh] overflow-auto">
               <img
                 src={RESORT_MAP_IMAGE_PATH}
-                alt="Plano general del complejo hotelero: La Marina, El Moro, Castilla y Granada"
+                alt="Mapa general del complejo hotelero"
                 referrerPolicy="no-referrer"
                 className="w-full h-auto rounded-xl border border-slate-200"
               />

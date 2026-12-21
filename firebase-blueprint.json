@@ -265,6 +265,127 @@
         "responseSentiments",
         "createdAt"
       ]
+    },
+    "GuestRequest": {
+      "title": "GuestRequest",
+      "description": "Operational guest request (towels, lost item, complaint, or other) linked to a hotel room and owned by an authenticated hotel manager.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the hotel manager who owns this request.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomId": {
+          "type": "string",
+          "description": "Identifier of the associated hotel room (e.g. room-castilla-5101).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tipo": {
+          "type": "string",
+          "description": "Category of the guest request.",
+          "enum": ["toallas", "objeto_olvidado", "queja", "otro"]
+        },
+        "descripcion": {
+          "type": "string",
+          "description": "Detailed description of the guest request.",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "estado": {
+          "type": "string",
+          "description": "Fulfillment status of the guest request.",
+          "enum": ["pendiente", "atendida"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the request was registered."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the request was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "roomId",
+        "tipo",
+        "descripcion",
+        "estado",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailyCallItem": {
+      "title": "DailyCallItem",
+      "description": "Room selected on the floor plan to receive a call strictly on the specified local date.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the hotel manager who owns this daily call entry.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomId": {
+          "type": "string",
+          "description": "Identifier of the selected hotel room.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomNumber": {
+          "type": "string",
+          "description": "Normalized 4-digit room number for quick display and search.",
+          "minLength": 1,
+          "maxLength": 16,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fecha": {
+          "type": "string",
+          "description": "Local ISO calendar date (YYYY-MM-DD) for which the call is scheduled.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "estado": {
+          "type": "string",
+          "description": "Call outcome status for the scheduled day: pendiente, respondio, no_respondio (or legacy realizada).",
+          "enum": ["pendiente", "respondio", "no_respondio", "realizada"]
+        },
+        "nota": {
+          "type": "string",
+          "description": "Optional brief note describing the reason for the call.",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the room was added to the daily call list."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the call entry was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "roomId",
+        "roomNumber",
+        "fecha",
+        "estado",
+        "nota",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -279,6 +400,14 @@
     "/surveys/{surveyId}/analyses/{analysisId}": {
       "schema": { "$ref": "#/entities/OpinionAnalysis" },
       "description": "Saved automated AI opinion analyses owned by the survey manager."
+    },
+    "/guestRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/GuestRequest" },
+      "description": "Operational guest requests registered, edited, attended, and deleted by authenticated hotel managers."
+    },
+    "/dailyCallItems/{callId}": {
+      "schema": { "$ref": "#/entities/DailyCallItem" },
+      "description": "Day-scoped call list entries created by selecting rooms on the floor plan; owned by authenticated hotel managers."
     }
   }
 }

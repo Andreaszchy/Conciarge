@@ -1,12 +1,14 @@
 import type {
   Camarista,
+  CreateRestaurantReservationInput,
   CreateStayInput,
   CsvImportResult,
   Estancia,
+  GuestPlanType,
   GuestRequest,
   GuestRequestInput,
   GuestRequestStatus,
-  GuestRequestType,
+  GuestRequestUpdateInput,
   Hotel,
   HotelOpsRepository,
   HotelOpsSnapshot,
@@ -14,6 +16,11 @@ import type {
   MaintenanceTicket,
   MaintenanceTicketInput,
   OpsAlert,
+  RestaurantConfig,
+  RestaurantDailyOverride,
+  RestaurantReservation,
+  RestaurantReservationRules,
+  RestaurantReservationStatus,
   Room,
   RoomAssignment,
   RoomInput,
@@ -24,11 +31,18 @@ import type {
   RoomSurveySubmissionInput,
   TicketPriority,
   TicketStatus,
+  UpdateRestaurantReservationInput,
 } from '../types/hotelOps';
 import {
   addDaysIso,
+  canPlanBookDate,
   compareRoomNumbers,
+  computeSlotAvailability,
   computeSurveyAverage,
+  diffDaysIso,
+  formatRoomNumber,
+  formatTime12h,
+  isElitePlan,
   isRoomReady,
   ROOM_STATUS_ORDER,
   toLocalIsoDate,
@@ -37,12 +51,98 @@ import {
 export const SEED_CSV_PATH = '/assets/aistudio/habitaciones_el_cid__1__181fc6a6.csv';
 export const RESORT_MAP_IMAGE_PATH = '/assets/aistudio/IMG_20261121_182749_376_c8011ed7.jpg';
 
+// Granada (114) y Marina (204) deshabilitados temporalmente hasta contar con sus números de habitación.
 const INITIAL_HOTELS: Hotel[] = [
-  { id: 'castilla', nombre: 'Castilla', totalRooms: 413 },
-  { id: 'moro', nombre: 'Moro', totalRooms: 277 },
-  { id: 'granada', nombre: 'Granada', totalRooms: 114 },
-  { id: 'marina', nombre: 'Marina', totalRooms: 204 },
+  { id: 'castilla', nombre: 'Castilla', totalRooms: 388 },
+  { id: 'moro', nombre: 'Moro', totalRooms: 253 },
 ];
+
+const INITIAL_RESTAURANTS: RestaurantConfig[] = [
+  {
+    id: 'alcazar',
+    nombre: 'El Alcázar',
+    cocina: 'Cocina Italiana · Especialidades a la Carta',
+    ubicacion: 'El Moro',
+    codigoVestimenta: 'Casual elegante',
+    capacidadPorTurno: 20,
+    cupoEstandar: 20,
+    cupoElite: 20,
+    horaInicio: '17:30',
+    horaFin: '21:30',
+    intervaloMinutos: 30,
+    activo: true,
+    diasOperacion: [0, 2, 4, 5, 6], // Dom, Mar, Jue, Vie, Sáb (Lun y Mié fuera de servicio)
+  },
+  {
+    id: 'el-patio',
+    nombre: 'El Patio',
+    cocina: 'Argentino · Especialidades a la Carta en Patio',
+    ubicacion: 'Castilla',
+    codigoVestimenta: 'Casual elegante',
+    capacidadPorTurno: 20,
+    cupoEstandar: 20,
+    cupoElite: 20,
+    horaInicio: '17:30',
+    horaFin: '21:30',
+    intervaloMinutos: 30,
+    activo: true,
+    diasOperacion: [0, 1, 2, 3, 5, 6], // Dom, Lun, Mar, Mié, Vie, Sáb (Jue fuera de servicio)
+  },
+  {
+    id: 'la-cascada',
+    nombre: 'La Cascada',
+    cocina: 'Cocina Mexicana · Especialidades a la Carta',
+    ubicacion: 'Castilla · Zona Alberca',
+    codigoVestimenta: 'Resort elegante',
+    capacidadPorTurno: 20,
+    cupoEstandar: 20,
+    cupoElite: 20,
+    horaInicio: '17:30',
+    horaFin: '21:30',
+    intervaloMinutos: 30,
+    activo: true,
+    diasOperacion: [1, 3, 4, 6], // Lun, Mié, Jue, Sáb (Mar, Vie y Dom fuera de servicio)
+  },
+  {
+    id: 'ban-thai',
+    nombre: 'Ban Thai',
+    cocina: 'Asian Fusion · Especialidades Asiáticas a la Carta',
+    ubicacion: 'La Marina',
+    codigoVestimenta: 'Casual elegante',
+    capacidadPorTurno: 15,
+    cupoEstandar: 15,
+    cupoElite: 15,
+    horaInicio: '17:30',
+    horaFin: '21:30',
+    intervaloMinutos: 30,
+    activo: true,
+    diasOperacion: [0, 2, 5], // Dom, Mar, Vie (Lun, Mié, Jue y Sáb fuera de servicio)
+  },
+  {
+    id: 'ban-horu',
+    nombre: 'Ban Horu',
+    cocina: 'Asian Fusion · Especialidades Asiáticas a la Carta',
+    ubicacion: 'Castilla',
+    codigoVestimenta: 'Casual elegante',
+    capacidadPorTurno: 15,
+    cupoEstandar: 15,
+    cupoElite: 15,
+    horaInicio: '17:30',
+    horaFin: '21:30',
+    intervaloMinutos: 30,
+    activo: true,
+    diasOperacion: [1, 4, 6], // Lun, Jue, Sáb (Mar, Mié, Vie y Dom fuera de servicio)
+  },
+];
+
+const INITIAL_RESTAURANT_RULES: RestaurantReservationRules = {
+  maxDiasAnticipacionEstandar: 1,
+  maxDiasAnticipacionElite: 6,
+  maxReservacionesPorDiaPorHabitacion: 1,
+  maxPersonasPorReservacion: 5,
+  limiteSemanalElite: null,
+  liberarCupoEliteMismoDia: true,
+};
 
 const INITIAL_CAMARISTAS: Camarista[] = [
   { id: 'cam-1', nombre: 'María Elena Lizárraga' },
@@ -158,10 +258,8 @@ function resolveHotelId(rawHotel: string, hotels: Hotel[], fallbackHotelId?: str
     (h) => normalizeKey(h.id) === normalized || normalizeKey(h.nombre) === normalized
   );
   if (direct) return direct.id;
-  if (normalized.includes('castilla')) return 'castilla';
-  if (normalized.includes('moro')) return 'moro';
-  if (normalized.includes('granada')) return 'granada';
-  if (normalized.includes('marina')) return 'marina';
+  if (normalized.includes('castilla') && hotels.some((h) => h.id === 'castilla')) return 'castilla';
+  if (normalized.includes('moro') && hotels.some((h) => h.id === 'moro')) return 'moro';
   return fallbackHotelId ?? null;
 }
 
@@ -250,6 +348,13 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
   private roomSurveys: RoomSurveyResponse[] = [];
   private solicitudes: GuestRequest[] = [];
   private alerts: OpsAlert[] = [];
+  private restaurants: RestaurantConfig[] = INITIAL_RESTAURANTS.map((r) => ({
+    ...r,
+    diasOperacion: [...r.diasOperacion],
+  }));
+  private restaurantOverrides: RestaurantDailyOverride[] = [];
+  private restaurantReservations: RestaurantReservation[] = [];
+  private restaurantRules: RestaurantReservationRules = { ...INITIAL_RESTAURANT_RULES };
   private initialized = false;
 
   private cloneSnapshot(): HotelOpsSnapshot {
@@ -265,7 +370,7 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
       history: this.history.map((entry) => ({ ...entry })),
       tickets: this.tickets.map((t) => ({ ...t })),
       huespedes: this.huespedes.map((g) => ({ ...g })),
-      estancias: this.estancias.map((e) => ({ ...e })),
+      estancias: this.estancias.map((e) => ({ ...e, acompanantes: [...e.acompanantes] })),
       roomSurveys: this.roomSurveys.map((s) => ({
         ...s,
         calificaciones: { ...s.calificaciones },
@@ -273,6 +378,20 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
       })),
       solicitudes: this.solicitudes.map((req) => ({ ...req })),
       alerts: this.alerts.map((a) => ({ ...a })),
+      restaurants: this.restaurants.map((rest) => ({
+        ...rest,
+        diasOperacion: [...rest.diasOperacion],
+      })),
+      restaurantOverrides: this.restaurantOverrides.map((ov) => ({
+        ...ov,
+        turnosCerrados: [...ov.turnosCerrados],
+        horariosAdicionales: [...ov.horariosAdicionales],
+        turnosExtra: Object.fromEntries(
+          Object.entries(ov.turnosExtra).map(([k, v]) => [k, { ...v }])
+        ),
+      })),
+      restaurantReservations: this.restaurantReservations.map((res) => ({ ...res })),
+      restaurantRules: { ...this.restaurantRules },
     };
   }
 
@@ -298,12 +417,12 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
   }
 
   private assertUniqueRoomNumber(numero: string, ignoreRoomId?: string): void {
-    const normalized = numero.trim().toLowerCase();
+    const normalized = formatRoomNumber(numero).toLowerCase();
     if (!normalized) {
       throw new Error('El número de habitación es obligatorio.');
     }
     const existing = this.rooms.find(
-      (r) => r.id !== ignoreRoomId && r.numero.trim().toLowerCase() === normalized
+      (r) => r.id !== ignoreRoomId && formatRoomNumber(r.numero).toLowerCase() === normalized
     );
     if (existing) {
       const hotelName = this.hotels.find((h) => h.id === existing.hotelId)?.nombre ?? existing.hotelId;
@@ -378,6 +497,49 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
       return this.rooms[preferredIndex % this.rooms.length];
     };
 
+    const seededPlanForIndex = (idx: number): GuestPlanType => {
+      const mod = idx % 10;
+      if (mod < 4) return 'all_inclusive';
+      if (mod < 6) return 'ep';
+      if (mod < 8) return 'elite';
+      return 'elite_millonarios';
+    };
+
+    const COMPANION_FIRST_NAMES = [
+      'Sofía',
+      'Mateo',
+      'Valentina',
+      'Santiago',
+      'Isabella',
+      'Sebastián',
+      'Regina',
+      'Emiliano',
+      'Camila',
+      'Diego',
+      'Renata',
+      'Leonardo',
+      'Victoria',
+      'Lucas',
+      'Hannah',
+      'Claire',
+      'Olivia',
+      'Ethan',
+    ];
+
+    const seededCompanionsForGuest = (guestName: string, idx: number): string[] => {
+      const parts = guestName.trim().split(/\s+/);
+      const lastName = parts.length > 1 ? parts[parts.length - 1] : '';
+      const first1 = COMPANION_FIRST_NAMES[idx % COMPANION_FIRST_NAMES.length];
+      const first2 = COMPANION_FIRST_NAMES[(idx + 7) % COMPANION_FIRST_NAMES.length];
+      if (idx % 3 === 0) {
+        return [`${first1} ${lastName}`.trim(), `${first2} ${lastName}`.trim()];
+      }
+      if (idx % 3 === 1) {
+        return [`${first1} ${lastName}`.trim()];
+      }
+      return [];
+    };
+
     // 3a. 42 Active in-house stays today (some departing tomorrow/in 2-4 days, 10 departing TODAY)
     for (let i = 0; i < 42; i += 1) {
       const room = pickAvailableRoomForToday(i * 15 + 3);
@@ -393,6 +555,8 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
         fechaEntrada: addDaysIso(todayIso, -daysSinceArrival),
         fechaSalida: addDaysIso(todayIso, daysUntilDeparture),
         estado: 'en_casa',
+        plan: seededPlanForIndex(i),
+        acompanantes: seededCompanionsForGuest(guest.nombre, i),
       });
     }
 
@@ -415,6 +579,8 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
         fechaEntrada: todayIso,
         fechaSalida: addDaysIso(todayIso, nights),
         estado: 'reservada',
+        plan: seededPlanForIndex(i + 2),
+        acompanantes: seededCompanionsForGuest(guest.nombre, i + 3),
       });
     }
 
@@ -431,6 +597,8 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
         fechaEntrada: addDaysIso(todayIso, startOffset),
         fechaSalida: addDaysIso(todayIso, startOffset + nights),
         estado: 'reservada',
+        plan: seededPlanForIndex(i + 5),
+        acompanantes: seededCompanionsForGuest(guest.nombre, i + 6),
       });
     }
 
@@ -448,6 +616,8 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
         fechaEntrada: addDaysIso(todayIso, endOffset - nights),
         fechaSalida: addDaysIso(todayIso, endOffset),
         estado: 'finalizada',
+        plan: seededPlanForIndex(i),
+        acompanantes: [],
       };
       pastStays.push(stay);
       this.estancias.push(stay);
@@ -831,41 +1001,157 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
 
     this.roomSurveys.sort((a, b) => b.fecha.localeCompare(a.fecha));
 
-    // 6. Seed 30 Guest Requests (toallas, objeto_olvidado, queja, otro)
-    const requestTemplates: Array<{ tipo: GuestRequestType; descripcion: string }> = [
-      { tipo: 'toallas', descripcion: 'Solicita 3 toallas adicionales para alberca y 2 de baño.' },
-      { tipo: 'toallas', descripcion: 'Cambio urgente de toallas húmedas y tapete de baño.' },
-      { tipo: 'toallas', descripcion: 'Toallas extra y batas para 2 adultos.' },
-      { tipo: 'objeto_olvidado', descripcion: 'Cargador USB-C blanco olvidado junto al buró derecho.' },
-      { tipo: 'objeto_olvidado', descripcion: 'Lentes de sol polarizados dejados en el balcón.' },
-      { tipo: 'objeto_olvidado', descripcion: 'Reloj deportivo olvidado en la caja de seguridad.' },
-      { tipo: 'objeto_olvidado', descripcion: 'Sudadera infantil azul en el clóset principal.' },
-      { tipo: 'queja', descripcion: 'Ruido elevado en pasillo después de las 23:00 h.' },
-      { tipo: 'queja', descripcion: 'Demora de 40 minutos en entrega de servicio a cuarto.' },
-      { tipo: 'queja', descripcion: 'Olor a cigarro proveniente de habitación contigua.' },
-      { tipo: 'queja', descripcion: 'Aire acondicionado goteando cerca del acceso.' },
-      { tipo: 'otro', descripcion: 'Solicita almohadas hipoalergénicas adicionales.' },
-      { tipo: 'otro', descripcion: 'Pide cuna portátil para bebé instalada antes de las 19:00.' },
-      { tipo: 'otro', descripcion: 'Solicita tabla de planchar y plancha de vapor.' },
-      { tipo: 'otro', descripcion: 'Requiere apoyo con equipaje para salida temprana.' },
+    // 6. Sin seed inicial de solicitudes de huéspedes
+    this.solicitudes = [];
+
+    // 7. Seed realistic Restaurant Reservations demonstrating standard/Elite split, same-day release, and weekly Elite bookings
+    this.restaurantOverrides = [];
+    this.restaurantReservations = [];
+
+    const activeStays = this.estancias.filter((st) => st.estado === 'en_casa');
+    const getGuestAndRoom = (index: number) => {
+      const stay = activeStays[index % Math.max(1, activeStays.length)];
+      const room = stay ? this.rooms.find((r) => r.id === stay.roomId) : this.rooms[index % this.rooms.length];
+      const guest = stay
+        ? this.huespedes.find((g) => g.id === stay.huespedId)
+        : this.huespedes[index % this.huespedes.length];
+      return {
+        roomId: room?.id ?? null,
+        habitacionNumero: room?.numero ?? `${1100 + index}`,
+        huespedNombre: guest?.nombre ?? `Huésped ${index + 1}`,
+      };
+    };
+
+    const isRestOpenOnOffset = (restId: string, dayOffset: number): boolean => {
+      const rest = this.restaurants.find((r) => r.id === restId);
+      if (!rest) return false;
+      const iso = addDaysIso(todayIso, dayOffset);
+      const [y, m, d] = iso.split('-').map(Number);
+      const dow = new Date(y, m - 1, d).getDay();
+      return rest.diasOperacion.includes(dow);
+    };
+
+    const findOpenOffset = (restId: string, minOffset: number, maxOffset: number): number | null => {
+      for (let off = minOffset; off <= maxOffset; off += 1) {
+        if (isRestOpenOnOffset(restId, off)) return off;
+      }
+      return null;
+    };
+
+    const todayOpen20 = this.restaurants.filter(
+      (r) => r.capacidadPorTurno === 20 && isRestOpenOnOffset(r.id, 0)
+    );
+    const todayOpen15 = this.restaurants.filter(
+      (r) => r.capacidadPorTurno === 15 && isRestOpenOnOffset(r.id, 0)
+    );
+    const tomorrowOpen20 = this.restaurants.filter(
+      (r) => r.capacidadPorTurno === 20 && isRestOpenOnOffset(r.id, 1)
+    );
+
+    const seedReservations: Array<{
+      restaurantId: string;
+      dayOffset: number;
+      hora: string;
+      plan: GuestPlanType;
+      personas: number;
+      estado: RestaurantReservationStatus;
+      notas: string;
+      guestIdx: number;
+      usoCupoEliteLiberado?: boolean;
+    }> = [];
+
+    // HOY: primer restaurante de 20 plazas abierto a las 19:00 -> 10/10 AI/EP ocupados + 4/10 Elite -> 6 Elite liberados hoy
+    if (todayOpen20[0]) {
+      const rid = todayOpen20[0].id;
+      seedReservations.push(
+        { restaurantId: rid, dayOffset: 0, hora: '19:00', plan: 'all_inclusive', personas: 4, estado: 'confirmada', notas: 'Aniversario, mesa tranquila', guestIdx: 0 },
+        { restaurantId: rid, dayOffset: 0, hora: '19:00', plan: 'all_inclusive', personas: 4, estado: 'confirmada', notas: '', guestIdx: 1 },
+        { restaurantId: rid, dayOffset: 0, hora: '19:00', plan: 'ep', personas: 2, estado: 'confirmada', notas: 'Sin mariscos', guestIdx: 2 },
+        { restaurantId: rid, dayOffset: 0, hora: '19:00', plan: 'elite_millonarios', personas: 4, estado: 'confirmada', notas: 'Preferencia vino tinto reserva', guestIdx: 3 },
+        { restaurantId: rid, dayOffset: 0, hora: '20:00', plan: 'elite', personas: 2, estado: 'confirmada', notas: '', guestIdx: 4 },
+        { restaurantId: rid, dayOffset: 0, hora: '18:00', plan: 'all_inclusive', personas: 3, estado: 'sentada', notas: 'Silla alta para bebé', guestIdx: 5 }
+      );
+    }
+
+    if (todayOpen20[1]) {
+      const rid = todayOpen20[1].id;
+      seedReservations.push(
+        { restaurantId: rid, dayOffset: 0, hora: '18:30', plan: 'all_inclusive', personas: 5, estado: 'confirmada', notas: 'Mesa familiar', guestIdx: 6 },
+        { restaurantId: rid, dayOffset: 0, hora: '19:30', plan: 'elite', personas: 4, estado: 'confirmada', notas: '', guestIdx: 7 },
+        { restaurantId: rid, dayOffset: 0, hora: '20:30', plan: 'ep', personas: 2, estado: 'confirmada', notas: '', guestIdx: 8 }
+      );
+    }
+
+    // HOY: restaurante asiático (15 plazas) abierto -> turno 19:30 lleno (15/15) y otros turnos activos
+    if (todayOpen15[0]) {
+      const rid = todayOpen15[0].id;
+      seedReservations.push(
+        { restaurantId: rid, dayOffset: 0, hora: '19:30', plan: 'all_inclusive', personas: 4, estado: 'confirmada', notas: 'Mesa cerca de barra', guestIdx: 11 },
+        { restaurantId: rid, dayOffset: 0, hora: '19:30', plan: 'ep', personas: 3, estado: 'confirmada', notas: '', guestIdx: 12 },
+        { restaurantId: rid, dayOffset: 0, hora: '19:30', plan: 'elite', personas: 4, estado: 'confirmada', notas: 'Alergia al cacahuate', guestIdx: 13 },
+        { restaurantId: rid, dayOffset: 0, hora: '19:30', plan: 'elite_millonarios', personas: 4, estado: 'confirmada', notas: '', guestIdx: 14 },
+        { restaurantId: rid, dayOffset: 0, hora: '18:30', plan: 'all_inclusive', personas: 2, estado: 'confirmada', notas: 'Opciones vegetarianas', guestIdx: 15 }
+      );
+    }
+
+    // MAÑANA (+1): 10/10 AI/EP lleno (5+5), 4/10 Elite -> demuestra bloqueo de cupo Elite hasta el mismo día
+    if (tomorrowOpen20[0]) {
+      const rid = tomorrowOpen20[0].id;
+      seedReservations.push(
+        { restaurantId: rid, dayOffset: 1, hora: '19:00', plan: 'all_inclusive', personas: 5, estado: 'confirmada', notas: '', guestIdx: 17 },
+        { restaurantId: rid, dayOffset: 1, hora: '19:00', plan: 'ep', personas: 5, estado: 'confirmada', notas: '', guestIdx: 18 },
+        { restaurantId: rid, dayOffset: 1, hora: '19:00', plan: 'elite', personas: 4, estado: 'confirmada', notas: '', guestIdx: 19 }
+      );
+    }
+
+    // DÍAS FUTUROS DE LA SEMANA (+2 a +6): reservaciones anticipadas Elite en días abiertos de cada restaurante
+    const futurePlans: Array<{ restId: string; plan: GuestPlanType; personas: number; hora: string; notas: string; guestIdx: number }> = [
+      { restId: 'alcazar', plan: 'elite_millonarios', personas: 4, hora: '19:30', notas: 'Reserva semanal anticipada', guestIdx: 3 },
+      { restId: 'el-patio', plan: 'elite', personas: 3, hora: '20:00', notas: 'Corte término medio', guestIdx: 4 },
+      { restId: 'la-cascada', plan: 'elite_millonarios', personas: 5, hora: '19:00', notas: 'Cena familiar semanal', guestIdx: 10 },
+      { restId: 'ban-thai', plan: 'elite', personas: 2, hora: '20:00', notas: 'Mesa tranquila', guestIdx: 16 },
+      { restId: 'ban-horu', plan: 'elite', personas: 4, hora: '19:30', notas: 'Especialidades asiáticas', guestIdx: 13 },
     ];
 
-    this.solicitudes = [];
-    for (let i = 0; i < 30; i += 1) {
-      const tpl = requestTemplates[i % requestTemplates.length];
-      const room = this.rooms[(i * 19 + 5) % this.rooms.length];
-      const hoursAgo = 1 + i * 5 + Math.floor(rand() * 4);
-      const estado: GuestRequestStatus = i < 14 ? 'pendiente' : 'atendida';
+    futurePlans.forEach((fp, i) => {
+      const openOff = findOpenOffset(fp.restId, 2 + (i % 3), 6) ?? findOpenOffset(fp.restId, 2, 6);
+      if (openOff !== null) {
+        seedReservations.push({
+          restaurantId: fp.restId,
+          dayOffset: openOff,
+          hora: fp.hora,
+          plan: fp.plan,
+          personas: fp.personas,
+          estado: 'confirmada',
+          notas: fp.notas,
+          guestIdx: fp.guestIdx,
+        });
+      }
+    });
 
-      this.solicitudes.push({
-        id: `sol-${i + 1}`,
-        roomId: room.id,
-        tipo: tpl.tipo,
-        descripcion: tpl.descripcion,
-        estado,
-        fecha: new Date(now - hoursAgo * 3_600_000).toISOString(),
+    seedReservations.forEach((item, idx) => {
+      const stay = activeStays[item.guestIdx % Math.max(1, activeStays.length)];
+      if (stay) {
+        stay.plan = item.plan;
+      }
+      const info = getGuestAndRoom(item.guestIdx);
+      this.restaurantReservations.push({
+        id: `rres-${idx + 1}`,
+        codigo: `RES-${4100 + idx * 7}`,
+        restaurantId: item.restaurantId,
+        fecha: addDaysIso(todayIso, item.dayOffset),
+        hora: item.hora,
+        huespedNombre: info.huespedNombre,
+        habitacionNumero: info.habitacionNumero,
+        roomId: info.roomId,
+        plan: item.plan,
+        personas: item.personas,
+        estado: item.estado,
+        notas: item.notas,
+        usoCupoEliteLiberado: Boolean(item.usoCupoEliteLiberado),
+        fechaCreacion: new Date(now - (idx + 1) * 1_800_000).toISOString(),
       });
-    }
+    });
 
     this.history.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
     this.tickets.sort((a, b) => b.fechaCreacion.localeCompare(a.fechaCreacion));
@@ -894,10 +1180,11 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
 
       const [rawHotel, rawEdificio, rawVista, rawPiso, rawNumero, rawEstado] = cols;
       const hotelId = resolveHotelId(rawHotel, this.hotels);
-      const numero = rawNumero.trim();
+      const rawNumber = rawNumero.trim();
+      const numero = formatRoomNumber(rawNumber);
       const piso = Number.parseInt(rawPiso, 10);
 
-      if (!hotelId || !numero || Number.isNaN(piso)) continue;
+      if (!hotelId || !rawNumber || Number.isNaN(piso)) continue;
       const numberKey = numero.toLowerCase();
       if (seenNumbers.has(numberKey)) continue;
       seenNumbers.add(numberKey);
@@ -906,13 +1193,30 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
         parseRoomStatus(rawEstado) ?? deterministicInitialStatus(numero, parsedRooms.length);
 
       parsedRooms.push({
-        id: `room-${hotelId}-${numero}`,
+        id: `room-${hotelId}-${rawNumber}`,
         hotelId,
         edificio: rawEdificio.trim(),
         vista: rawVista.trim(),
         piso,
         numero,
         estado,
+      });
+    }
+
+    // Habitaciones del extremo derecho de Lateral C (Castilla) confirmadas en el plano físico.
+    const supplementalRooms: Array<Omit<Room, 'id' | 'estado'>> = [
+      { hotelId: 'castilla', edificio: 'Lateral C', vista: 'Alberca Castilla', piso: 2, numero: '2058' },
+      { hotelId: 'castilla', edificio: 'Lateral C', vista: 'Alberca Castilla', piso: 1, numero: '1055' },
+    ];
+    for (const extra of supplementalRooms) {
+      if (!this.hotels.some((h) => h.id === extra.hotelId)) continue;
+      const numberKey = extra.numero.toLowerCase();
+      if (seenNumbers.has(numberKey)) continue;
+      seenNumbers.add(numberKey);
+      parsedRooms.push({
+        id: `room-${extra.hotelId}-${extra.numero}`,
+        ...extra,
+        estado: deterministicInitialStatus(extra.numero, parsedRooms.length),
       });
     }
 
@@ -931,7 +1235,7 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
   }
 
   async createRoom(input: RoomInput): Promise<Room> {
-    const numero = input.numero.trim();
+    const numero = formatRoomNumber(input.numero);
     const edificio = input.edificio.trim();
     const vista = input.vista.trim();
 
@@ -968,7 +1272,7 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
     if (index === -1) throw new Error('No se encontró la habitación seleccionada.');
 
     const existing = this.rooms[index];
-    const numero = input.numero.trim();
+    const numero = formatRoomNumber(input.numero);
     const edificio = input.edificio.trim();
     const vista = input.vista.trim();
 
@@ -1137,7 +1441,7 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
       const edificio = rawEdificio.trim();
       const vista = rawVista.trim() || 'Sin vista especificada';
       const piso = Number.parseInt(rawPiso, 10);
-      const numero = rawNumero.trim();
+      const numero = formatRoomNumber(rawNumero);
 
       if (!hotelId || !edificio || !numero || Number.isNaN(piso) || piso < 0) {
         invalidRows += 1;
@@ -1308,6 +1612,10 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
       );
     }
 
+    const cleanCompanions = (input.acompanantes ?? [])
+      .map((name) => name.trim())
+      .filter((name) => name.length > 0);
+
     const stay: Estancia = {
       id: createId('stay'),
       huespedId,
@@ -1315,10 +1623,32 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
       fechaEntrada: input.fechaEntrada,
       fechaSalida: input.fechaSalida,
       estado: desiredStatus,
+      plan: input.plan ?? 'all_inclusive',
+      acompanantes: cleanCompanions,
     };
 
     this.estancias = [stay, ...this.estancias];
     return this.cloneSnapshot();
+  }
+
+  private propagateStayPlanToReservations(roomId: string, newPlan: GuestPlanType): void {
+    const room = this.rooms.find((r) => r.id === roomId);
+    const roomNumNorm = room?.numero.trim().toLowerCase() ?? null;
+    const todayIso = toLocalIsoDate(new Date());
+    const elite = isElitePlan(newPlan);
+
+    this.restaurantReservations = this.restaurantReservations.map((res) => {
+      if (res.estado === 'cancelada' || res.fecha < todayIso) return res;
+      const matchesRoom =
+        res.roomId === roomId ||
+        (roomNumNorm !== null && res.habitacionNumero.trim().toLowerCase() === roomNumNorm);
+      if (!matchesRoom) return res;
+      return {
+        ...res,
+        plan: newPlan,
+        usoCupoEliteLiberado: elite ? false : res.usoCupoEliteLiberado,
+      };
+    });
   }
 
   async reassignStayRoom(stayId: string, newRoomId: string): Promise<HotelOpsSnapshot> {
@@ -1326,6 +1656,7 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
     if (idx === -1) throw new Error('Estancia no encontrada.');
 
     const current = this.estancias[idx];
+    const oldRoom = this.rooms.find((r) => r.id === current.roomId);
     const targetRoom = this.rooms.find((r) => r.id === newRoomId);
     if (!targetRoom) throw new Error('Habitación no válida.');
 
@@ -1351,10 +1682,31 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
     const next = [...this.estancias];
     next[idx] = { ...current, roomId: newRoomId };
     this.estancias = next;
+
+    // Move active upcoming restaurant reservations to the reassigned room
+    const todayIso = toLocalIsoDate(new Date());
+    const oldRoomNumNorm = oldRoom?.numero.trim().toLowerCase() ?? null;
+    this.restaurantReservations = this.restaurantReservations.map((res) => {
+      if (res.estado === 'cancelada' || res.fecha < todayIso) return res;
+      const matchesOld =
+        res.roomId === current.roomId ||
+        (oldRoomNumNorm !== null && res.habitacionNumero.trim().toLowerCase() === oldRoomNumNorm);
+      if (!matchesOld) return res;
+      return {
+        ...res,
+        roomId: targetRoom.id,
+        habitacionNumero: targetRoom.numero,
+      };
+    });
+
     return this.cloneSnapshot();
   }
 
-  async checkInStay(stayId: string): Promise<HotelOpsSnapshot> {
+  async checkInStay(
+    stayId: string,
+    plan?: GuestPlanType,
+    acompanantes?: string[]
+  ): Promise<HotelOpsSnapshot> {
     const idx = this.estancias.findIndex((st) => st.id === stayId);
     if (idx === -1) throw new Error('Estancia no encontrada.');
 
@@ -1368,9 +1720,51 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
       );
     }
 
+    const assignedPlan: GuestPlanType = plan ?? stay.plan ?? 'all_inclusive';
+    const nextCompanions =
+      acompanantes !== undefined
+        ? acompanantes.map((n) => n.trim()).filter((n) => n.length > 0)
+        : stay.acompanantes;
+
     const next = [...this.estancias];
-    next[idx] = { ...stay, estado: 'en_casa' };
+    next[idx] = {
+      ...stay,
+      estado: 'en_casa',
+      plan: assignedPlan,
+      acompanantes: nextCompanions,
+    };
     this.estancias = next;
+
+    this.propagateStayPlanToReservations(stay.roomId, assignedPlan);
+
+    return this.cloneSnapshot();
+  }
+
+  async updateStayPlan(
+    stayId: string,
+    plan: GuestPlanType,
+    acompanantes?: string[]
+  ): Promise<HotelOpsSnapshot> {
+    const idx = this.estancias.findIndex((st) => st.id === stayId);
+    if (idx === -1) throw new Error('Estancia no encontrada.');
+
+    const stay = this.estancias[idx];
+    if (stay.estado === 'finalizada') {
+      throw new Error('No es posible modificar el plan de una estancia finalizada.');
+    }
+
+    const nextCompanions =
+      acompanantes !== undefined
+        ? acompanantes.map((n) => n.trim()).filter((n) => n.length > 0)
+        : stay.acompanantes;
+
+    const next = [...this.estancias];
+    next[idx] = { ...stay, plan, acompanantes: nextCompanions };
+    this.estancias = next;
+
+    // Immediately propagate plan changes/upgrades to all active upcoming benefits & reservations
+    this.propagateStayPlanToReservations(stay.roomId, plan);
+
     return this.cloneSnapshot();
   }
 
@@ -1399,8 +1793,12 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
     }
 
     const normalizedRef = input.roomId.trim().toLowerCase();
+    const paddedRef = formatRoomNumber(input.roomId).toLowerCase();
     const room = this.rooms.find(
-      (r) => r.id.toLowerCase() === normalizedRef || r.numero.toLowerCase() === normalizedRef
+      (r) =>
+        r.id.toLowerCase() === normalizedRef ||
+        r.numero.toLowerCase() === normalizedRef ||
+        r.numero.toLowerCase() === paddedRef
     );
     if (!room) {
       throw new Error('No se encontró la habitación asociada a este enlace de encuesta.');
@@ -1539,15 +1937,421 @@ class InMemoryHotelOpsRepository implements HotelOpsRepository {
     return this.cloneSnapshot();
   }
 
+  async updateGuestRequest(
+    requestId: string,
+    patch: GuestRequestUpdateInput
+  ): Promise<HotelOpsSnapshot> {
+    const idx = this.solicitudes.findIndex((s) => s.id === requestId);
+    if (idx === -1) throw new Error('Solicitud no encontrada.');
+    const current = this.solicitudes[idx];
+
+    let nextRoomId = current.roomId;
+    if (patch.roomId !== undefined) {
+      const room = this.rooms.find((r) => r.id === patch.roomId);
+      if (!room) throw new Error('Selecciona una habitación válida.');
+      nextRoomId = room.id;
+    }
+
+    let nextDescripcion = current.descripcion;
+    if (patch.descripcion !== undefined) {
+      const trimmed = patch.descripcion.trim();
+      if (!trimmed) throw new Error('Describe la solicitud del huésped.');
+      nextDescripcion = trimmed;
+    }
+
+    const next = [...this.solicitudes];
+    next[idx] = {
+      ...current,
+      roomId: nextRoomId,
+      tipo: patch.tipo ?? current.tipo,
+      descripcion: nextDescripcion,
+      estado: patch.estado ?? current.estado,
+    };
+    this.solicitudes = next;
+    return this.cloneSnapshot();
+  }
+
   async updateGuestRequestStatus(
     requestId: string,
     estado: GuestRequestStatus
   ): Promise<HotelOpsSnapshot> {
-    const idx = this.solicitudes.findIndex((s) => s.id === requestId);
-    if (idx === -1) throw new Error('Solicitud no encontrada.');
-    const next = [...this.solicitudes];
+    return this.updateGuestRequest(requestId, { estado });
+  }
+
+  async deleteGuestRequest(requestId: string): Promise<HotelOpsSnapshot> {
+    const exists = this.solicitudes.some((s) => s.id === requestId);
+    if (!exists) throw new Error('Solicitud no encontrada.');
+    this.solicitudes = this.solicitudes.filter((s) => s.id !== requestId);
+    this.alerts = this.alerts.filter(
+      (a) => !(a.tipoAccion === 'solicitud' && a.referenciaId === requestId)
+    );
+    return this.cloneSnapshot();
+  }
+
+  // --- Reservaciones de Restaurantes ---
+  async createRestaurantReservation(input: CreateRestaurantReservationInput): Promise<{
+    reservation: RestaurantReservation;
+    snapshot: HotelOpsSnapshot;
+  }> {
+    const restaurant = this.restaurants.find((r) => r.id === input.restaurantId);
+    if (!restaurant) {
+      throw new Error('Selecciona un restaurante válido.');
+    }
+
+    const huespedNombre = input.huespedNombre.trim();
+    const habitacionNumero = formatRoomNumber(input.habitacionNumero);
+    if (!huespedNombre) {
+      throw new Error('Indica el nombre del huésped.');
+    }
+    if (!habitacionNumero) {
+      throw new Error('Indica el número de habitación para validar la reservación.');
+    }
+    if (!Number.isFinite(input.personas) || input.personas < 1) {
+      throw new Error('Indica un número válido de comensales.');
+    }
+    if (
+      !input.forzarAdministrador &&
+      input.personas > this.restaurantRules.maxPersonasPorReservacion
+    ) {
+      throw new Error(
+        `El máximo permitido por mesa y habitación es de ${this.restaurantRules.maxPersonasPorReservacion} pax.`
+      );
+    }
+
+    const todayIso = toLocalIsoDate(new Date());
+    const dateCheck = canPlanBookDate(input.plan, input.fecha, todayIso, this.restaurantRules);
+    if (!dateCheck.allowed && !input.forzarAdministrador) {
+      throw new Error(dateCheck.reason ?? 'Fecha no disponible para este plan.');
+    }
+
+    const override =
+      this.restaurantOverrides.find(
+        (ov) => ov.restaurantId === restaurant.id && ov.fecha === input.fecha
+      ) ?? null;
+
+    const slot = computeSlotAvailability({
+      restaurant,
+      fecha: input.fecha,
+      hora: input.hora,
+      reservations: this.restaurantReservations,
+      override,
+      rules: this.restaurantRules,
+      todayIso,
+    });
+
+    if (!slot.isDayOpen) {
+      throw new Error(`${restaurant.nombre} no tiene servicio abierto en la fecha seleccionada.`);
+    }
+    if (!slot.isSlotOpen) {
+      throw new Error(`El horario de ${formatTime12h(input.hora)} está cerrado para esta fecha.`);
+    }
+
+    const normalizedRoom = habitacionNumero.toLowerCase();
+    const sameDayExisting = this.restaurantReservations.filter(
+      (res) =>
+        res.estado !== 'cancelada' &&
+        res.fecha === input.fecha &&
+        res.habitacionNumero.trim().toLowerCase() === normalizedRoom
+    );
+
+    if (
+      !input.forzarAdministrador &&
+      sameDayExisting.length >= this.restaurantRules.maxReservacionesPorDiaPorHabitacion
+    ) {
+      const prev = sameDayExisting[0];
+      const prevRestName =
+        this.restaurants.find((r) => r.id === prev.restaurantId)?.nombre ?? prev.restaurantId;
+      throw new Error(
+        `La habitación ${habitacionNumero} ya cuenta con una reservación el ${input.fecha} en ${prevRestName} (${formatTime12h(prev.hora)}). Solo se permite ${this.restaurantRules.maxReservacionesPorDiaPorHabitacion} reservación por día.`
+      );
+    }
+
+    if (
+      !input.forzarAdministrador &&
+      isElitePlan(input.plan) &&
+      this.restaurantRules.limiteSemanalElite !== null
+    ) {
+      const weeklyExisting = this.restaurantReservations.filter((res) => {
+        if (res.estado === 'cancelada') return false;
+        if (res.habitacionNumero.trim().toLowerCase() !== normalizedRoom) return false;
+        const diff = diffDaysIso(todayIso, res.fecha);
+        return diff >= 0 && diff <= this.restaurantRules.maxDiasAnticipacionElite;
+      });
+      if (weeklyExisting.length >= this.restaurantRules.limiteSemanalElite) {
+        throw new Error(
+          `La habitación ${habitacionNumero} alcanzó el límite semanal de ${this.restaurantRules.limiteSemanalElite} reservación(es) configurada para planes Elite.`
+        );
+      }
+    }
+
+    const elite = isElitePlan(input.plan);
+    const maxAllowedSeats = input.forzarAdministrador
+      ? slot.totalRemaining
+      : elite
+        ? slot.availableForElite
+        : slot.availableForStandard;
+
+    if (input.personas > maxAllowedSeats) {
+      if (maxAllowedSeats <= 0) {
+        throw new Error(
+          `No quedan lugares disponibles a las ${formatTime12h(input.hora)} en ${restaurant.nombre}.`
+        );
+      }
+      throw new Error(
+        `Solo hay ${maxAllowedSeats} ${maxAllowedSeats === 1 ? 'espacio disponible' : 'espacios disponibles'} para este horario.`
+      );
+    }
+
+    const matchedRoom =
+      this.rooms.find(
+        (r) =>
+          (input.roomId && r.id === input.roomId) ||
+          r.numero.trim().toLowerCase() === normalizedRoom
+      ) ?? null;
+
+    const usoCupoEliteLiberado =
+      !elite &&
+      input.fecha === todayIso &&
+      this.restaurantRules.liberarCupoEliteMismoDia &&
+      input.personas > slot.ownStandardRemaining &&
+      slot.releasedEliteForStandard > 0;
+
+    const codeNum = 4200 + this.restaurantReservations.length * 13 + (Date.now() % 89);
+    const reservation: RestaurantReservation = {
+      id: createId('rres'),
+      codigo: `RES-${codeNum}`,
+      restaurantId: restaurant.id,
+      fecha: input.fecha,
+      hora: input.hora,
+      huespedNombre,
+      habitacionNumero,
+      roomId: matchedRoom?.id ?? input.roomId ?? null,
+      plan: input.plan,
+      personas: Math.trunc(input.personas),
+      estado: 'confirmada',
+      notas: (input.notas ?? '').trim(),
+      usoCupoEliteLiberado,
+      fechaCreacion: new Date().toISOString(),
+    };
+
+    this.restaurantReservations = [reservation, ...this.restaurantReservations];
+
+    return {
+      reservation: { ...reservation },
+      snapshot: this.cloneSnapshot(),
+    };
+  }
+
+  async updateRestaurantReservation(
+    reservationId: string,
+    patch: UpdateRestaurantReservationInput
+  ): Promise<{
+    reservation: RestaurantReservation;
+    snapshot: HotelOpsSnapshot;
+  }> {
+    const idx = this.restaurantReservations.findIndex((r) => r.id === reservationId);
+    if (idx === -1) throw new Error('Reservación no encontrada.');
+
+    const current = this.restaurantReservations[idx];
+    if (current.estado !== 'confirmada') {
+      throw new Error('Solo se pueden modificar reservaciones con estado confirmada.');
+    }
+
+    const restaurant = this.restaurants.find((r) => r.id === current.restaurantId);
+    if (!restaurant) throw new Error('Restaurante asociado no encontrado.');
+
+    const targetPersonas =
+      patch.personas !== undefined ? Math.trunc(patch.personas) : current.personas;
+    const targetHora = patch.hora ?? current.hora;
+    const targetNotas = patch.notas !== undefined ? patch.notas.trim() : current.notas;
+
+    if (!Number.isFinite(targetPersonas) || targetPersonas < 1) {
+      throw new Error('Debe haber al menos 1 comensal en la reservación.');
+    }
+
+    if (
+      !patch.forzarAdministrador &&
+      targetPersonas > this.restaurantRules.maxPersonasPorReservacion
+    ) {
+      throw new Error(
+        `El máximo permitido por mesa y habitación es de ${this.restaurantRules.maxPersonasPorReservacion} pax.`
+      );
+    }
+
+    // Use live stay plan if room currently has an active in-house stay
+    const normalizedRoom = current.habitacionNumero.trim().toLowerCase();
+    const matchedRoom = this.rooms.find(
+      (r) =>
+        (current.roomId && r.id === current.roomId) ||
+        r.numero.trim().toLowerCase() === normalizedRoom
+    );
+    const activeStay = matchedRoom
+      ? this.estancias.find((st) => st.roomId === matchedRoom.id && st.estado === 'en_casa')
+      : undefined;
+    const effectivePlan: GuestPlanType = activeStay?.plan ?? current.plan;
+    const elite = isElitePlan(effectivePlan);
+
+    const todayIso = toLocalIsoDate(new Date());
+    const override =
+      this.restaurantOverrides.find(
+        (ov) => ov.restaurantId === restaurant.id && ov.fecha === current.fecha
+      ) ?? null;
+
+    // Exclude current reservation when validating slot capacity so increasing/decreasing pax on same slot works accurately
+    const otherReservations = this.restaurantReservations.filter((r) => r.id !== current.id);
+    const slot = computeSlotAvailability({
+      restaurant,
+      fecha: current.fecha,
+      hora: targetHora,
+      reservations: otherReservations,
+      override,
+      rules: this.restaurantRules,
+      todayIso,
+    });
+
+    if (!slot.isDayOpen) {
+      throw new Error(`${restaurant.nombre} no tiene servicio abierto en esta fecha.`);
+    }
+    if (!slot.isSlotOpen) {
+      throw new Error(`El horario de ${formatTime12h(targetHora)} no está disponible.`);
+    }
+
+    const maxAllowedSeats = patch.forzarAdministrador
+      ? slot.totalRemaining
+      : elite
+        ? slot.availableForElite
+        : slot.availableForStandard;
+
+    if (targetPersonas > maxAllowedSeats) {
+      if (maxAllowedSeats <= 0) {
+        throw new Error(
+          `No hay espacios disponibles a las ${formatTime12h(targetHora)} para tu plan.`
+        );
+      }
+      throw new Error(
+        `Solo hay ${maxAllowedSeats} ${maxAllowedSeats === 1 ? 'lugar disponible' : 'lugares disponibles'} a las ${formatTime12h(targetHora)} para tu plan.`
+      );
+    }
+
+    const usoCupoEliteLiberado =
+      !elite &&
+      current.fecha === todayIso &&
+      this.restaurantRules.liberarCupoEliteMismoDia &&
+      targetPersonas > slot.ownStandardRemaining &&
+      slot.releasedEliteForStandard > 0;
+
+    const updated: RestaurantReservation = {
+      ...current,
+      hora: targetHora,
+      personas: targetPersonas,
+      notas: targetNotas,
+      plan: effectivePlan,
+      usoCupoEliteLiberado,
+    };
+
+    const next = [...this.restaurantReservations];
+    next[idx] = updated;
+    this.restaurantReservations = next;
+
+    return {
+      reservation: { ...updated },
+      snapshot: this.cloneSnapshot(),
+    };
+  }
+
+  async updateRestaurantReservationStatus(
+    reservationId: string,
+    estado: RestaurantReservationStatus
+  ): Promise<HotelOpsSnapshot> {
+    const idx = this.restaurantReservations.findIndex((r) => r.id === reservationId);
+    if (idx === -1) throw new Error('Reservación no encontrada.');
+    const next = [...this.restaurantReservations];
     next[idx] = { ...next[idx], estado };
-    this.solicitudes = next;
+    this.restaurantReservations = next;
+    return this.cloneSnapshot();
+  }
+
+  async updateRestaurantConfig(
+    restaurantId: string,
+    patch: Partial<Omit<RestaurantConfig, 'id'>>
+  ): Promise<HotelOpsSnapshot> {
+    const idx = this.restaurants.findIndex((r) => r.id === restaurantId);
+    if (idx === -1) throw new Error('Restaurante no encontrado.');
+    const current = this.restaurants[idx];
+    const nextCap = Math.max(1, Math.trunc(patch.capacidadPorTurno ?? current.capacidadPorTurno));
+    const updated: RestaurantConfig = {
+      ...current,
+      ...patch,
+      capacidadPorTurno: nextCap,
+      cupoEstandar: nextCap,
+      cupoElite: nextCap,
+      diasOperacion: patch.diasOperacion ? [...patch.diasOperacion] : [...current.diasOperacion],
+    };
+    const next = [...this.restaurants];
+    next[idx] = updated;
+    this.restaurants = next;
+    return this.cloneSnapshot();
+  }
+
+  async createRestaurant(input: Omit<RestaurantConfig, 'id'>): Promise<HotelOpsSnapshot> {
+    const nombre = input.nombre.trim();
+    if (!nombre) throw new Error('El nombre del restaurante es obligatorio.');
+    const slug = nombre
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+    const id = this.restaurants.some((r) => r.id === slug) ? createId(slug || 'rest') : slug || createId('rest');
+    const safeCap = Math.max(1, Math.trunc(input.capacidadPorTurno || 20));
+
+    const newRest: RestaurantConfig = {
+      ...input,
+      id,
+      nombre,
+      capacidadPorTurno: safeCap,
+      cupoEstandar: safeCap,
+      cupoElite: safeCap,
+      diasOperacion: [...input.diasOperacion],
+    };
+    this.restaurants = [...this.restaurants, newRest];
+    return this.cloneSnapshot();
+  }
+
+  async saveRestaurantDailyOverride(override: RestaurantDailyOverride): Promise<HotelOpsSnapshot> {
+    const key = `${override.restaurantId}|${override.fecha}`;
+    const normalized: RestaurantDailyOverride = {
+      ...override,
+      id: key,
+      turnosCerrados: Array.from(new Set(override.turnosCerrados)),
+      horariosAdicionales: Array.from(new Set(override.horariosAdicionales)),
+      turnosExtra: Object.fromEntries(
+        Object.entries(override.turnosExtra).filter(
+          ([, val]) => val.estandarExtra !== 0 || val.eliteExtra !== 0
+        )
+      ),
+    };
+
+    const idx = this.restaurantOverrides.findIndex(
+      (ov) => ov.restaurantId === override.restaurantId && ov.fecha === override.fecha
+    );
+    if (idx === -1) {
+      this.restaurantOverrides = [...this.restaurantOverrides, normalized];
+    } else {
+      const next = [...this.restaurantOverrides];
+      next[idx] = normalized;
+      this.restaurantOverrides = next;
+    }
+    return this.cloneSnapshot();
+  }
+
+  async updateRestaurantRules(
+    patch: Partial<RestaurantReservationRules>
+  ): Promise<HotelOpsSnapshot> {
+    this.restaurantRules = {
+      ...this.restaurantRules,
+      ...patch,
+    };
     return this.cloneSnapshot();
   }
 }

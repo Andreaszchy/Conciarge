@@ -16,12 +16,12 @@ import {
   LayoutGrid,
   LogOut,
   Menu,
-  MoreHorizontal,
   Plus,
   QrCode,
   Share2,
   SlidersHorizontal,
   Sparkles,
+  UtensilsCrossed,
   Wrench,
   X,
 } from 'lucide-react';
@@ -56,9 +56,12 @@ import { GuestRequestsView } from './components/GuestRequestsView';
 import { GuestSurveyView } from './components/GuestSurveyView';
 import { HousekeepingView } from './components/HousekeepingView';
 import { MaintenanceView } from './components/MaintenanceView';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { ReceptionView } from './components/ReceptionView';
 import { ReportsView } from './components/ReportsView';
 import { ResponsesTableView } from './components/ResponsesTableView';
+import { RestaurantReservationsView } from './components/RestaurantReservationsView';
 import { RoomCatalogView } from './components/RoomCatalogView';
 import { RoomSurveyPublicView } from './components/RoomSurveyPublicView';
 import { RoomSurveysPanel } from './components/RoomSurveysPanel';
@@ -74,6 +77,7 @@ type DashboardSection =
   | 'plano'
   | 'mantenimiento'
   | 'recepcion'
+  | 'restaurantes'
   | 'encuestas'
   | 'solicitudes'
   | 'reportes';
@@ -91,6 +95,10 @@ function getPublicRoomSurveyIdFromPath(): string | null {
   return match ? decodeURIComponent(match[1]).trim() : null;
 }
 
+function isPublicRestaurantBookingPath(): boolean {
+  return /^\/(reservas|restaurantes)\/?$/i.test(window.location.pathname);
+}
+
 export default function App() {
   return (
     <HotelOpsProvider>
@@ -100,8 +108,9 @@ export default function App() {
 }
 
 function AppContent() {
-  // Public guest mode detection: /encuesta/:roomId OR ?encuesta=<id> — works with ZERO login
+  // Public guest mode detection: /encuesta/:roomId, /reservas, OR ?encuesta=<id> — works with ZERO login
   const [publicRoomSurveyId] = useState<string | null>(() => getPublicRoomSurveyIdFromPath());
+  const [publicRestaurantBooking] = useState<boolean>(() => isPublicRestaurantBookingPath());
   const [publicSurveyId] = useState<string | null>(() => getPublicSurveyIdFromUrl());
   const [publicSurvey, setPublicSurvey] = useState<Survey | null>(null);
   const [publicLoading, setPublicLoading] = useState<boolean>(() => Boolean(getPublicSurveyIdFromUrl()));
@@ -128,10 +137,10 @@ function AppContent() {
   const [creatingNew, setCreatingNew] = useState(false);
   const [previewSurvey, setPreviewSurvey] = useState<Survey | null>(null);
   const [previewRoomSurveyId, setPreviewRoomSurveyId] = useState<string | null>(null);
+  const [previewRestaurantGuest, setPreviewRestaurantGuest] = useState<boolean>(false);
   const [shareModalSurvey, setShareModalSurvey] = useState<Survey | null>(null);
   const [pendingShareSurveyId, setPendingShareSurveyId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [seedingSample, setSeedingSample] = useState(false);
 
   // AI analysis execution state
@@ -164,13 +173,13 @@ function AppContent() {
 
   // 2. Listen to Firebase Auth state (only needed for hotel management workspace)
   useEffect(() => {
-    if (publicSurveyId || publicRoomSurveyId) return;
+    if (publicSurveyId || publicRoomSurveyId || publicRestaurantBooking) return;
     const unsub = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
       setAuthReady(true);
     });
     return unsub;
-  }, [publicSurveyId, publicRoomSurveyId]);
+  }, [publicSurveyId, publicRoomSurveyId, publicRestaurantBooking]);
 
   // 3. Subscribe to hotel manager's surveys once authenticated
   useEffect(() => {
@@ -369,9 +378,13 @@ function AppContent() {
     }
   };
 
-  // --- MODE 0: Public Room QR Survey (/encuesta/:roomId) — works with ZERO login ---
+  // --- MODE 0: Public Room QR Survey (/encuesta/:roomId) or Public Restaurant Reservations (/reservas) — ZERO login ---
   if (publicRoomSurveyId) {
     return <RoomSurveyPublicView roomIdParam={publicRoomSurveyId} />;
+  }
+
+  if (publicRestaurantBooking) {
+    return <RestaurantReservationsView guestMode />;
   }
 
   // --- MODE 1: Public Online Guest Survey (?encuesta=<id>) ---
@@ -408,6 +421,16 @@ function AppContent() {
   }
 
   // --- MODE 2: Live Interactive Guest Preview from Manager Panel ---
+  if (previewRestaurantGuest) {
+    return (
+      <RestaurantReservationsView
+        guestMode
+        isPreview
+        onExitPreview={() => setPreviewRestaurantGuest(false)}
+      />
+    );
+  }
+
   if (previewRoomSurveyId) {
     return (
       <RoomSurveyPublicView
@@ -470,7 +493,8 @@ function AppContent() {
                 Sin registro
               </a>
             </nav>
-            <div className="shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
+              <PWAInstallButton />
               <button
                 type="button"
                 onClick={handleGoogleSignIn}
@@ -603,11 +627,17 @@ function AppContent() {
     { id: 'surveys', label: 'Mis encuestas', icon: FolderKanban },
   ];
 
+  const enabledSections: ReadonlySet<DashboardSection> = new Set([
+    'home',
+    'catalogo',
+    'plano',
+    'solicitudes',
+  ]);
+
   const handleOpenSection = (section: DashboardSection) => {
-    setActiveSection(section);
+    setActiveSection(enabledSections.has(section) ? section : 'home');
     setCreatingNew(false);
     setMobileMenuOpen(false);
-    setMobileMoreOpen(false);
   };
 
   const handleSelectNav = (tab: WorkspaceTab) => {
@@ -626,7 +656,7 @@ function AppContent() {
     setMobileMenuOpen(false);
   };
 
-  const sidebarSections: Array<{
+  const allSidebarSections: Array<{
     id: DashboardSection;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
@@ -634,13 +664,16 @@ function AppContent() {
     { id: 'home', label: 'Panel general', icon: LayoutGrid },
     { id: 'catalogo', label: 'Catálogo de habitaciones', icon: BedDouble },
     { id: 'housekeeping', label: 'Housekeeping', icon: Sparkles },
-    { id: 'plano', label: 'Plano por piso', icon: Grid2x2 },
+    { id: 'plano', label: 'Plano de habitaciones', icon: Grid2x2 },
     { id: 'mantenimiento', label: 'Mantenimiento', icon: Wrench },
     { id: 'recepcion', label: 'Recepción', icon: KeyRound },
+    { id: 'restaurantes', label: 'Restaurantes', icon: UtensilsCrossed },
     { id: 'encuestas', label: 'Encuestas', icon: ClipboardList },
     { id: 'solicitudes', label: 'Solicitudes', icon: Bell },
     { id: 'reportes', label: 'Reportes', icon: BarChart3 },
   ];
+
+  const sidebarSections = allSidebarSections.filter((item) => enabledSections.has(item.id));
 
   const sidebarContent = (
     <div className="flex flex-col h-full">
@@ -682,22 +715,25 @@ function AppContent() {
       </nav>
 
       {/* Account Footer */}
-      <div className="p-4 border-t border-slate-200 flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <p className="text-xs font-semibold text-slate-900 truncate">
-            {user.displayName || 'Dirección de Hotel'}
-          </p>
-          <p className="text-[11px] text-slate-500 truncate">{user.email}</p>
+      <div className="p-4 border-t border-slate-200 space-y-3">
+        <PWAInstallButton variant="sidebar" />
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-slate-900 truncate">
+              {user.displayName || 'Dirección de Hotel'}
+            </p>
+            <p className="text-[11px] text-slate-500 truncate">{user.email}</p>
+          </div>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            title="Cerrar sesión"
+            aria-label="Cerrar sesión"
+            className="p-2 text-slate-400 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors shrink-0 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={handleSignOut}
-          title="Cerrar sesión"
-          aria-label="Cerrar sesión"
-          className="p-2 text-slate-400 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors shrink-0 cursor-pointer"
-        >
-          <LogOut className="w-4 h-4" />
-        </button>
       </div>
     </div>
   );
@@ -705,19 +741,13 @@ function AppContent() {
   const sectionTitles: Record<Exclude<DashboardSection, 'home' | 'encuestas'>, string> = {
     catalogo: 'Catálogo de Habitaciones',
     housekeeping: 'Housekeeping',
-    plano: 'Plano por Piso',
+    plano: 'Plano de Habitaciones',
     mantenimiento: 'Mantenimiento',
     recepcion: 'Recepción',
+    restaurantes: 'Reservaciones de Restaurantes',
     solicitudes: 'Solicitudes de Huéspedes',
     reportes: 'Reportes',
   };
-
-  const isInMoreMenu =
-    activeSection === 'home' ||
-    activeSection === 'catalogo' ||
-    activeSection === 'encuestas' ||
-    activeSection === 'solicitudes' ||
-    activeSection === 'reportes';
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
@@ -797,30 +827,33 @@ function AppContent() {
             </div>
           </div>
 
-          {activeSection === 'encuestas' &&
-            encuestasMode === 'general' &&
-            activeSurvey &&
-            !creatingNew && (
-              <div className="flex items-center gap-2.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => exportSurveyToExcel(activeSurvey, responses, latestAnalysis)}
-                  disabled={responses.length === 0}
-                  className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Exportar Excel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShareModalSurvey(activeSurvey)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Share2 className="w-3.5 h-3.5" />
-                  Compartir / QR
-                </button>
-              </div>
-            )}
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton />
+            {activeSection === 'encuestas' &&
+              encuestasMode === 'general' &&
+              activeSurvey &&
+              !creatingNew && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => exportSurveyToExcel(activeSurvey, responses, latestAnalysis)}
+                    disabled={responses.length === 0}
+                    className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Exportar Excel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShareModalSurvey(activeSurvey)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    Compartir / QR
+                  </button>
+                </>
+              )}
+          </div>
         </header>
 
         {/* Viewport Body */}
@@ -837,11 +870,15 @@ function AppContent() {
           ) : activeSection === 'housekeeping' ? (
             <HousekeepingView onGoToCatalog={() => handleOpenSection('catalogo')} />
           ) : activeSection === 'plano' ? (
-            <FloorPlanView onGoToCatalog={() => handleOpenSection('catalogo')} />
+            <FloorPlanView ownerId={user.uid} onGoToCatalog={() => handleOpenSection('catalogo')} />
           ) : activeSection === 'mantenimiento' ? (
             <MaintenanceView />
           ) : activeSection === 'recepcion' ? (
             <ReceptionView />
+          ) : activeSection === 'restaurantes' ? (
+            <RestaurantReservationsView
+              onOpenGuestPreview={() => setPreviewRestaurantGuest(true)}
+            />
           ) : activeSection === 'solicitudes' ? (
             <GuestRequestsView />
           ) : activeSection === 'reportes' ? (
@@ -1145,35 +1182,35 @@ function AppContent() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation (4 primary + Más menu for all 8 sections) */}
+      {/* Mobile Bottom Navigation (enabled sections) */}
       <nav
         aria-label="Navegación operativa móvil"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-white border-t border-slate-200 grid grid-cols-5"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-white border-t border-slate-200 grid grid-cols-4"
       >
         <button
           type="button"
-          onClick={() => handleOpenSection('recepcion')}
+          onClick={() => handleOpenSection('home')}
           className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[10px] font-semibold transition-colors cursor-pointer ${
-            activeSection === 'recepcion'
+            activeSection === 'home'
               ? 'text-teal-800 bg-teal-50/50'
               : 'text-slate-500 hover:text-slate-900'
           }`}
         >
-          <KeyRound className="w-5 h-5" />
-          <span>Recepción</span>
+          <LayoutGrid className="w-5 h-5" />
+          <span>Panel</span>
         </button>
 
         <button
           type="button"
-          onClick={() => handleOpenSection('housekeeping')}
+          onClick={() => handleOpenSection('catalogo')}
           className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[10px] font-semibold transition-colors cursor-pointer ${
-            activeSection === 'housekeeping'
+            activeSection === 'catalogo'
               ? 'text-teal-800 bg-teal-50/50'
               : 'text-slate-500 hover:text-slate-900'
           }`}
         >
-          <Sparkles className="w-5 h-5" />
-          <span>Limpieza</span>
+          <BedDouble className="w-5 h-5" />
+          <span>Catálogo</span>
         </button>
 
         <button
@@ -1191,86 +1228,20 @@ function AppContent() {
 
         <button
           type="button"
-          onClick={() => handleOpenSection('mantenimiento')}
+          onClick={() => handleOpenSection('solicitudes')}
           className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[10px] font-semibold transition-colors cursor-pointer ${
-            activeSection === 'mantenimiento'
+            activeSection === 'solicitudes'
               ? 'text-teal-800 bg-teal-50/50'
               : 'text-slate-500 hover:text-slate-900'
           }`}
         >
-          <Wrench className="w-5 h-5" />
-          <span>Mant.</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setMobileMoreOpen((v) => !v)}
-          className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[10px] font-semibold transition-colors cursor-pointer ${
-            mobileMoreOpen || isInMoreMenu
-              ? 'text-teal-800 bg-teal-50/50'
-              : 'text-slate-500 hover:text-slate-900'
-          }`}
-        >
-          <MoreHorizontal className="w-5 h-5" />
-          <span>Más</span>
+          <Bell className="w-5 h-5" />
+          <span>Solicitudes</span>
         </button>
       </nav>
 
-      {/* Mobile "Más" Bottom Sheet */}
-      {mobileMoreOpen && (
-        <div
-          className="lg:hidden fixed inset-0 z-40 flex flex-col justify-end bg-slate-950/40"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Más secciones"
-        >
-          <div className="flex-1" onClick={() => setMobileMoreOpen(false)} aria-hidden="true" />
-          <div className="bg-white border-t border-slate-200 rounded-t-2xl p-4 pb-20 space-y-3 shadow-2xl">
-            <div className="flex items-center justify-between px-1">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Más secciones
-              </span>
-              <button
-                type="button"
-                onClick={() => setMobileMoreOpen(false)}
-                aria-label="Cerrar menú más"
-                className="p-1.5 text-slate-400 hover:text-slate-800 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              {(
-                [
-                  { id: 'catalogo', label: 'Catálogo', icon: BedDouble },
-                  { id: 'encuestas', label: 'Encuestas', icon: ClipboardList },
-                  { id: 'solicitudes', label: 'Solicitudes', icon: Bell },
-                  { id: 'reportes', label: 'Reportes', icon: BarChart3 },
-                  { id: 'home', label: 'Panel general', icon: LayoutGrid },
-                ] as const
-              ).map((item) => {
-                const Icon = item.icon;
-                const isActive = activeSection === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleOpenSection(item.id)}
-                    className={`flex items-center gap-2.5 min-h-[46px] px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
-                      isActive
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Offline Connectivity Indicator */}
+      <OfflineIndicator />
 
       {/* Share & QR Modal */}
       {shareModalSurvey && (

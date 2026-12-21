@@ -126,14 +126,47 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidGuestRequest(data) {
+      return data.keys().hasAll([
+          'ownerId', 'roomId', 'tipo', 'descripcion', 'estado', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'roomId', 'tipo', 'descripcion', 'estado', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.roomId)
+        && data.tipo in ['toallas', 'objeto_olvidado', 'queja', 'otro']
+        && data.descripcion is string && data.descripcion.size() >= 1 && data.descripcion.size() <= 1000
+        && data.estado in ['pendiente', 'atendida']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyCallItem(data) {
+      return data.keys().hasAll([
+          'ownerId', 'roomId', 'roomNumber', 'fecha', 'estado', 'nota', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'roomId', 'roomNumber', 'fecha', 'estado', 'nota', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.roomId)
+        && data.roomNumber is string && data.roomNumber.size() >= 1 && data.roomNumber.size() <= 16 && data.roomNumber.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.fecha is string && data.fecha.size() == 10 && data.fecha.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.estado in ['pendiente', 'respondio', 'no_respondio', 'realizada']
+        && data.nota is string && data.nota.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection: /surveys/{surveyId} ---
     match /surveys/{surveyId} {
-      // Unauthenticated guests can get a single active survey by exact ID; owners can always get their own.
       allow get: if isValidId(surveyId) && (
         existing().status == 'active' || isOwner(existing().ownerId)
       );
 
-      // Strict query-enforced list: only authenticated owners listing their own surveys.
       allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
 
       allow create: if isVerifiedUser()
@@ -151,7 +184,6 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action: Edit survey configuration & questions
           incoming().diff(existing()).affectedKeys().hasOnly([
             'hotelName', 'hotelLocation', 'title', 'welcomeMessage', 'thankYouMessage',
             'coverTheme', 'surveyType', 'status', 'allowAnonymous', 'collectName',
@@ -159,7 +191,6 @@ service cloud.firestore {
             'questions', 'updatedAt'
           ])
           ||
-          // Action: Toggle status only
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
         );
 
@@ -169,7 +200,6 @@ service cloud.firestore {
 
       // --- Subcollection: /surveys/{surveyId}/responses/{responseId} ---
       match /responses/{responseId} {
-        // Strict PII Isolation: only the survey owner may read, list, or delete responses.
         allow get: if isSignedIn()
           && isValidId(surveyId)
           && isValidId(responseId)
@@ -178,7 +208,6 @@ service cloud.firestore {
         allow list: if isSignedIn()
           && existing().surveyOwnerId == request.auth.uid;
 
-        // Public online submission: guests do NOT need to register, provided parent survey exists & is active.
         allow create: if isValidId(surveyId)
           && isValidId(responseId)
           && isValidResponse(incoming(), surveyId)
@@ -187,7 +216,6 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/surveys/$(surveyId)).data.status == 'active'
           && incoming().surveyOwnerId == get(/databases/$(database)/documents/surveys/$(surveyId)).data.ownerId;
 
-        // Responses are immutable once submitted.
         allow update: if false;
 
         allow delete: if isVerifiedUser()
@@ -222,6 +250,82 @@ service cloud.firestore {
           && isValidId(analysisId)
           && existing().surveyOwnerId == request.auth.uid;
       }
+    }
+
+    // --- Collection: /guestRequests/{requestId} ---
+    match /guestRequests/{requestId} {
+      allow get: if isSignedIn()
+        && isValidId(requestId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(requestId)
+        && isValidGuestRequest(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(requestId)
+        && isValidGuestRequest(incoming())
+        && isOwner(existing().ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'roomId', 'tipo', 'descripcion', 'estado', 'updatedAt'
+          ])
+          ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(requestId)
+        && isOwner(existing().ownerId);
+    }
+
+    // --- Collection: /dailyCallItems/{callId} ---
+    match /dailyCallItems/{callId} {
+      allow get: if isSignedIn()
+        && isValidId(callId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(callId)
+        && isValidDailyCallItem(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(callId)
+        && isValidDailyCallItem(incoming())
+        && isOwner(existing().ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Edit full call entry (room, date, outcome status, note)
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'roomId', 'roomNumber', 'fecha', 'estado', 'nota', 'updatedAt'
+          ])
+          ||
+          // Action: Quick status or note update
+          incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'nota', 'updatedAt'])
+          ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'updatedAt'])
+          ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['nota', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(callId)
+        && isOwner(existing().ownerId);
     }
   }
 }

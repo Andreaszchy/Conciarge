@@ -9,6 +9,7 @@ import {
   Grid2x2,
   KeyRound,
   Sparkles,
+  UtensilsCrossed,
   Wrench,
   X,
 } from 'lucide-react';
@@ -22,9 +23,16 @@ export type MainDashboardSection =
   | 'plano'
   | 'mantenimiento'
   | 'recepcion'
+  | 'restaurantes'
   | 'encuestas'
   | 'solicitudes'
   | 'reportes';
+
+const ENABLED_MAIN_SECTIONS: ReadonlySet<MainDashboardSection> = new Set([
+  'catalogo',
+  'plano',
+  'solicitudes',
+]);
 
 interface GeneralDashboardViewProps {
   userName?: string | null;
@@ -46,6 +54,8 @@ export function GeneralDashboardView({
     estancias,
     roomSurveys,
     solicitudes,
+    restaurants,
+    restaurantReservations,
     unreadAlerts,
     dismissAlert,
     loading: opsLoading,
@@ -92,9 +102,30 @@ export function GeneralDashboardView({
       csatPct = totalScores > 0 ? Math.round((highScores / totalScores) * 100) : 0;
     }
 
+    const hotelInventory = hotels.map((hotel) => {
+      const loaded = rooms.filter((r) => r.hotelId === hotel.id).length;
+      const excess = Math.max(0, loaded - hotel.totalRooms);
+      const isOver = excess > 0;
+      const rawPct = hotel.totalRooms > 0 ? Math.round((loaded / hotel.totalRooms) * 100) : 0;
+      return {
+        hotel,
+        loaded,
+        excess,
+        isOver,
+        rawPct,
+        barPct: Math.min(100, rawPct),
+      };
+    });
+
+    const todayRes = restaurantReservations.filter(
+      (r) => r.fecha === todayIso && r.estado !== 'cancelada'
+    );
+    const todayCovers = todayRes.reduce((acc, r) => acc + r.personas, 0);
+
     return {
       totalCapacity,
       loadedCount,
+      hotelInventory,
       readyPct,
       dirtyCount,
       buildingsCount,
@@ -106,8 +137,21 @@ export function GeneralDashboardView({
       pendingComplaints,
       csatPct,
       roomSurveysCount: roomSurveys.length,
+      restaurantsCount: restaurants.filter((r) => r.activo).length,
+      todayRestaurantRes: todayRes.length,
+      todayRestaurantCovers: todayCovers,
     };
-  }, [hotels, rooms, tickets, estancias, solicitudes, roomSurveys, todayIso]);
+  }, [
+    hotels,
+    rooms,
+    tickets,
+    estancias,
+    solicitudes,
+    roomSurveys,
+    restaurants,
+    restaurantReservations,
+    todayIso,
+  ]);
 
   const cards: Array<{
     id: MainDashboardSection;
@@ -125,8 +169,8 @@ export function GeneralDashboardView({
       icon: BedDouble,
       iconBgClass: 'bg-slate-100 text-slate-800',
       stat: opsLoading
-        ? 'Cargando inventario...'
-        : `${summary.loadedCount} / ${summary.totalCapacity} hab. · ${hotels.length} hoteles`,
+        ? 'Cargando...'
+        : `${summary.loadedCount} / ${summary.totalCapacity} hab.`,
     },
     {
       id: 'housekeeping',
@@ -136,19 +180,17 @@ export function GeneralDashboardView({
       icon: Sparkles,
       iconBgClass: 'bg-amber-50 text-amber-800',
       stat: opsLoading
-        ? 'Cargando estados...'
+        ? 'Cargando...'
         : `${summary.readyPct}% listas · ${summary.dirtyCount} sucias`,
     },
     {
       id: 'plano',
-      title: 'Plano por Piso',
+      title: 'Plano de Habitaciones',
       description:
-        'Cuadrícula por edificio y piso agrupada por vista con buscador global de habitación.',
+        'Esquema limpio sin fondo por torre, edificio, vista y piso con buscador de habitación.',
       icon: Grid2x2,
       iconBgClass: 'bg-sky-50 text-sky-800',
-      stat: opsLoading
-        ? 'Cargando edificios...'
-        : `${summary.buildingsCount} edificios activos · Castilla y Moro`,
+      stat: opsLoading ? 'Cargando...' : `${summary.buildingsCount} edificios · ${summary.loadedCount} hab.`,
     },
     {
       id: 'mantenimiento',
@@ -158,8 +200,8 @@ export function GeneralDashboardView({
       icon: Wrench,
       iconBgClass: 'bg-rose-50 text-rose-800',
       stat: opsLoading
-        ? 'Cargando tickets...'
-        : `${summary.openTickets} activos · ${summary.urgentOpenTickets} urgentes`,
+        ? 'Cargando...'
+        : `${summary.openTickets} abiertos · ${summary.urgentOpenTickets} urg.`,
     },
     {
       id: 'recepcion',
@@ -169,8 +211,19 @@ export function GeneralDashboardView({
       icon: KeyRound,
       iconBgClass: 'bg-emerald-50 text-emerald-800',
       stat: opsLoading
-        ? 'Cargando operación...'
-        : `${summary.llegadasHoy} llegadas hoy · ${summary.salidasHoy} salidas hoy`,
+        ? 'Cargando...'
+        : `${summary.llegadasHoy} lleg. · ${summary.salidasHoy} sal.`,
+    },
+    {
+      id: 'restaurantes',
+      title: 'Restaurantes',
+      description:
+        'Reservaciones cada 30 min (5:30–9:30 PM), cupos AI/E.P. y Elite con liberación del mismo día.',
+      icon: UtensilsCrossed,
+      iconBgClass: 'bg-teal-50 text-teal-800',
+      stat: opsLoading
+        ? 'Cargando...'
+        : `${summary.todayRestaurantRes} hoy · ${summary.todayRestaurantCovers} pers.`,
     },
     {
       id: 'encuestas',
@@ -181,8 +234,8 @@ export function GeneralDashboardView({
       iconBgClass: 'bg-teal-50 text-teal-800',
       stat:
         opsLoading || loading
-          ? 'Cargando encuestas...'
-          : `${summary.roomSurveysCount} por habitación · ${activeGeneralSurveys} generales activas`,
+          ? 'Cargando...'
+          : `${summary.roomSurveysCount} hab. · ${activeGeneralSurveys} gral.`,
     },
     {
       id: 'solicitudes',
@@ -192,8 +245,8 @@ export function GeneralDashboardView({
       icon: Bell,
       iconBgClass: 'bg-amber-50 text-amber-800',
       stat: opsLoading
-        ? 'Cargando solicitudes...'
-        : `${summary.pendingRequests} pendientes · ${summary.pendingComplaints} quejas`,
+        ? 'Cargando...'
+        : `${summary.pendingRequests} pend. · ${summary.pendingComplaints} quejas`,
     },
     {
       id: 'reportes',
@@ -203,10 +256,13 @@ export function GeneralDashboardView({
       icon: BarChart3,
       iconBgClass: 'bg-slate-100 text-slate-900',
       stat: opsLoading
-        ? 'Calculando indicadores...'
-        : `CSAT ${summary.csatPct}% · n = ${summary.roomSurveysCount} respuestas`,
+        ? 'Cargando...'
+        : `CSAT ${summary.csatPct}% (n=${summary.roomSurveysCount})`,
     },
   ];
+
+  const visibleCards = cards.filter((card) => ENABLED_MAIN_SECTIONS.has(card.id));
+  const visibleAlerts = unreadAlerts.filter((alert) => alert.tipoAccion === 'solicitud');
 
   return (
     <div className="space-y-8">
@@ -216,14 +272,14 @@ export function GeneralDashboardView({
         </p>
         <h2 className="text-2xl font-bold tracking-tight text-slate-900">Panel general</h2>
         <p className="text-sm text-slate-600 max-w-2xl">
-          Accede a los 8 módulos operativos de tu complejo hotelero desde un solo lugar.
+          Accede a los módulos habilitados de tu complejo hotelero desde un solo lugar.
         </p>
       </section>
 
       {/* Active Low-Score Survey Alerts */}
-      {unreadAlerts.length > 0 && (
+      {visibleAlerts.length > 0 && (
         <section aria-label="Alertas operativas activas" className="space-y-2">
-          {unreadAlerts.slice(0, 3).map((alert) => (
+          {visibleAlerts.slice(0, 3).map((alert) => (
             <div
               key={alert.id}
               className="bg-rose-50 border border-rose-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -256,9 +312,69 @@ export function GeneralDashboardView({
         </section>
       )}
 
+      {/* Per-Hotel Inventory Summary: Cargadas / TotalRooms */}
+      <section aria-label="Inventario por hotel" className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            Habitaciones por hotel
+          </h3>
+          <span className="font-mono text-xs tabular-nums text-slate-600">
+            Total: <strong className="text-slate-900">{summary.loadedCount}</strong> /{' '}
+            {summary.totalCapacity}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {summary.hotelInventory.map(({ hotel, loaded, excess, isOver, rawPct, barPct }) => (
+            <button
+              key={hotel.id}
+              type="button"
+              onClick={() => onOpenSection('catalogo')}
+              className={`text-left bg-white border rounded-xl p-3.5 transition-colors cursor-pointer space-y-2 ${
+                isOver
+                  ? 'border-amber-300 bg-amber-50/20 hover:border-amber-400'
+                  : 'border-slate-200 hover:border-teal-700'
+              }`}
+            >
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-sm font-bold text-slate-900">{hotel.nombre}</span>
+                <span
+                  className={`font-mono text-xs tabular-nums font-semibold ${
+                    isOver ? 'text-amber-700' : 'text-slate-500'
+                  }`}
+                >
+                  {rawPct}%
+                </span>
+              </div>
+
+              <div className="flex items-baseline gap-1 font-mono tabular-nums">
+                <span className="text-xl font-bold text-slate-900">{loaded}</span>
+                <span className="text-xs text-slate-500">/ {hotel.totalRooms}</span>
+              </div>
+
+              <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    loaded === 0 ? 'bg-slate-300' : isOver ? 'bg-amber-500' : 'bg-teal-700'
+                  }`}
+                  style={{ width: `${barPct}%` }}
+                />
+              </div>
+
+              {isOver && (
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-amber-800">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span className="tabular-nums">Excede por +{excess} hab.</span>
+                </div>
+              )}
+            </button>
+          ))}
+        </div>
+      </section>
+
       <section aria-label="Secciones disponibles">
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
-          {cards.map((card) => {
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+          {visibleCards.map((card) => {
             const Icon = card.icon;
             return (
               <button
@@ -286,7 +402,9 @@ export function GeneralDashboardView({
                 </div>
 
                 <div className="pt-3.5 border-t border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-500">
-                  <span className="font-mono tabular-nums truncate">{card.stat}</span>
+                  <span className="font-mono text-[11px] tabular-nums text-slate-600 leading-snug">
+                    {card.stat}
+                  </span>
                   <span className="font-medium text-teal-800 shrink-0">Abrir</span>
                 </div>
               </button>
