@@ -1,5 +1,5 @@
 {
-  "name": "ConcIArge — Encuestas de Satisfacción para Hoteles",
+  "name": "ConcIArge",
   "description": "Generador de encuestas online sin registro para huéspedes de hotel, exportación a Excel y análisis automático de opiniones con IA.",
   "requestFramePermissions": [],
   "majorCapabilities": [
