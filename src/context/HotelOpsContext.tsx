@@ -4,7 +4,7 @@ import { auth } from '../firebase';
 import {
   createGuestRequestDoc,
   deleteGuestRequestDoc,
-  subscribeToOwnerGuestRequests,
+  subscribeToGuestRequests,
   updateGuestRequestDoc,
 } from '../services/guestRequestService';
 import { hotelOpsRepository } from '../services/hotelOpsRepository';
@@ -41,6 +41,7 @@ import type {
 } from '../types/hotelOps';
 
 interface HotelOpsContextValue {
+  currentUserId: string | null;
   hotels: Hotel[];
   rooms: Room[];
   camaristas: Camarista[];
@@ -203,8 +204,7 @@ export function HotelOpsProvider({ children }: { children: React.ReactNode }) {
     }
 
     hasRemoteGuestRequestsRef.current = true;
-    const unsub = subscribeToOwnerGuestRequests(
-      authUid,
+    const unsub = subscribeToGuestRequests(
       (list) => {
         setSolicitudes(list);
       },
@@ -537,6 +537,7 @@ export function HotelOpsProvider({ children }: { children: React.ReactNode }) {
       rooms,
       camaristas,
       responsablesMantenimiento,
+      currentUserId: authUid,
       assignments,
       history,
       tickets,
@@ -590,6 +591,7 @@ export function HotelOpsProvider({ children }: { children: React.ReactNode }) {
       updateRestaurantRules,
     }),
     [
+      authUid,
       hotels,
       rooms,
       camaristas,

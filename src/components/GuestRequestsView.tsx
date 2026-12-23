@@ -35,6 +35,7 @@ function formatShortDate(iso: string): string {
 
 export function GuestRequestsView() {
   const {
+    currentUserId,
     hotels,
     rooms,
     solicitudes,
@@ -252,8 +253,8 @@ export function GuestRequestsView() {
             Solicitudes de Huéspedes
           </h2>
           <p className="text-sm text-slate-600">
-            Atención rápida de toallas, objetos olvidados, quejas y peticiones asociadas a cada
-            habitación.
+            Atención rápida de ama de llaves, mantenimiento, cambios de habitación, extensiones de
+            estancia, quejas y más por habitación.
           </p>
         </div>
 
@@ -401,8 +402,9 @@ export function GuestRequestsView() {
           {filteredRequests.map((req) => {
             const room = roomById.get(req.roomId);
             const hotelName = room ? hotelById.get(room.hotelId)?.nombre ?? room.hotelId : '—';
-            const typeMeta = GUEST_REQUEST_TYPE_META[req.tipo];
+            const typeMeta = GUEST_REQUEST_TYPE_META[req.tipo] ?? GUEST_REQUEST_TYPE_META.otro;
             const isPending = req.estado === 'pendiente';
+            const canManageDetails = !req.ownerId || req.ownerId === currentUserId;
 
             return (
               <article
@@ -477,24 +479,32 @@ export function GuestRequestsView() {
                     </div>
                   ) : (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(req.id)}
-                        className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-white border border-rose-200 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        Eliminar
-                      </button>
-
-                      <div className="flex items-center gap-2">
+                      {canManageDetails ? (
                         <button
                           type="button"
-                          onClick={() => openEditModal(req)}
-                          className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+                          onClick={() => setConfirmDeleteId(req.id)}
+                          className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-white border border-rose-200 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
                         >
-                          <Pencil className="w-3.5 h-3.5" />
-                          Editar
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Eliminar
                         </button>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">
+                          Registrada por otro usuario
+                        </span>
+                      )}
+
+                      <div className="flex items-center gap-2">
+                        {canManageDetails && (
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(req)}
+                            className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            Editar
+                          </button>
+                        )}
                         {isPending ? (
                           <button
                             type="button"
@@ -620,7 +630,7 @@ export function GuestRequestsView() {
                   maxLength={GUEST_REQUEST_LIMITS.maxDescriptionLength}
                   value={descripcion}
                   onChange={(e) => setDescripcion(e.target.value)}
-                  placeholder="Ej. Solicita 2 toallas extra de alberca antes de las 17:00..."
+                  placeholder="Ej. Cambio a piso alto, revisión de A/C, toallas extra o extensión de estancia..."
                   className="w-full p-3 text-sm bg-white border border-slate-300 rounded-lg resize-none"
                   required
                 />

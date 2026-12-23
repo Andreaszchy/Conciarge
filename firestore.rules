@@ -134,9 +134,21 @@ service cloud.firestore {
           'ownerId', 'roomId', 'tipo', 'descripcion', 'estado', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
         && isValidId(data.roomId)
-        && data.tipo in ['toallas', 'objeto_olvidado', 'queja', 'otro']
+        && data.tipo in [
+          'toallas',
+          'ama_de_llaves',
+          'mantenimiento',
+          'cambio_habitacion',
+          'extension_estancia',
+          'late_checkout',
+          'amenidades',
+          'restaurantes',
+          'transporte_equipaje',
+          'objeto_olvidado',
+          'queja',
+          'otro'
+        ]
         && data.descripcion is string && data.descripcion.size() >= 1 && data.descripcion.size() <= 1000
         && data.estado in ['pendiente', 'atendida']
         && data.createdAt is timestamp
@@ -252,13 +264,13 @@ service cloud.firestore {
       }
     }
 
-    // --- Collection: /guestRequests/{requestId} ---
+    // --- Collection: /guestRequests/{requestId} (shared operational queue, zero PII) ---
     match /guestRequests/{requestId} {
-      allow get: if isSignedIn()
-        && isValidId(requestId)
-        && existing().ownerId == request.auth.uid;
+      allow get: if isVerifiedUser()
+        && isValidId(requestId);
 
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser()
+        && existing().estado in ['pendiente', 'atendida'];
 
       allow create: if isVerifiedUser()
         && isValidId(requestId)
@@ -270,15 +282,16 @@ service cloud.firestore {
       allow update: if isVerifiedUser()
         && isValidId(requestId)
         && isValidGuestRequest(incoming())
-        && isOwner(existing().ownerId)
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly([
+          // Action: Creator can edit full request details
+          (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly([
             'roomId', 'tipo', 'descripcion', 'estado', 'updatedAt'
-          ])
+          ]))
           ||
+          // Action: Any verified panel user can attend or reopen a request
           incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'updatedAt'])
         );
 

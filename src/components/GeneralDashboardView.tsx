@@ -241,7 +241,7 @@ export function GeneralDashboardView({
       id: 'solicitudes',
       title: 'Solicitudes de Huéspedes',
       description:
-        'Registro y atención de toallas, objetos olvidados, quejas y peticiones por habitación.',
+        'Ama de llaves, mantenimiento, cambios de habitación, extensiones, quejas y más por habitación.',
       icon: Bell,
       iconBgClass: 'bg-amber-50 text-amber-800',
       stat: opsLoading

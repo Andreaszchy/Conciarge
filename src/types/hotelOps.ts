@@ -146,11 +146,24 @@ export interface RoomSurveySubmissionInput {
 }
 
 // --- Solicitudes de huéspedes ---
-export type GuestRequestType = 'toallas' | 'objeto_olvidado' | 'queja' | 'otro';
+export type GuestRequestType =
+  | 'toallas'
+  | 'ama_de_llaves'
+  | 'mantenimiento'
+  | 'cambio_habitacion'
+  | 'extension_estancia'
+  | 'late_checkout'
+  | 'amenidades'
+  | 'restaurantes'
+  | 'transporte_equipaje'
+  | 'objeto_olvidado'
+  | 'queja'
+  | 'otro';
 export type GuestRequestStatus = 'pendiente' | 'atendida';
 
 export interface GuestRequest {
   id: string;
+  ownerId?: string;
   roomId: string;
   tipo: GuestRequestType;
   descripcion: string;
@@ -540,6 +553,14 @@ export const SURVEY_AREA_LABELS: Record<SurveyAreaKey, string> = {
 
 export const GUEST_REQUEST_TYPES: GuestRequestType[] = [
   'toallas',
+  'ama_de_llaves',
+  'mantenimiento',
+  'cambio_habitacion',
+  'extension_estancia',
+  'late_checkout',
+  'amenidades',
+  'restaurantes',
+  'transporte_equipaje',
   'objeto_olvidado',
   'queja',
   'otro',
@@ -550,6 +571,46 @@ export const GUEST_REQUEST_TYPE_META: Record<
   { label: string; textClass: string; swatchClass: string }
 > = {
   toallas: { label: 'Toallas', textClass: 'text-sky-800', swatchClass: 'bg-sky-600' },
+  ama_de_llaves: {
+    label: 'Ama de llaves',
+    textClass: 'text-cyan-800',
+    swatchClass: 'bg-cyan-600',
+  },
+  mantenimiento: {
+    label: 'Mantenimiento',
+    textClass: 'text-orange-800',
+    swatchClass: 'bg-orange-600',
+  },
+  cambio_habitacion: {
+    label: 'Cambio de habitación',
+    textClass: 'text-indigo-800',
+    swatchClass: 'bg-indigo-600',
+  },
+  extension_estancia: {
+    label: 'Extensión de estancia',
+    textClass: 'text-teal-800',
+    swatchClass: 'bg-teal-600',
+  },
+  late_checkout: {
+    label: 'Late check-out',
+    textClass: 'text-emerald-800',
+    swatchClass: 'bg-emerald-600',
+  },
+  amenidades: {
+    label: 'Amenidades / Ropa de cama',
+    textClass: 'text-violet-800',
+    swatchClass: 'bg-violet-600',
+  },
+  restaurantes: {
+    label: 'Restaurantes / Room service',
+    textClass: 'text-amber-900',
+    swatchClass: 'bg-amber-600',
+  },
+  transporte_equipaje: {
+    label: 'Botones / Transporte',
+    textClass: 'text-blue-800',
+    swatchClass: 'bg-blue-600',
+  },
   objeto_olvidado: {
     label: 'Objeto olvidado',
     textClass: 'text-amber-800',

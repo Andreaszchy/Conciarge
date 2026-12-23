@@ -12,22 +12,18 @@ import {
   where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import type {
-  GuestRequest,
-  GuestRequestInput,
-  GuestRequestStatus,
-  GuestRequestType,
-  GuestRequestUpdateInput,
+import {
+  GUEST_REQUEST_TYPES,
+  type GuestRequest,
+  type GuestRequestInput,
+  type GuestRequestStatus,
+  type GuestRequestType,
+  type GuestRequestUpdateInput,
 } from '../types/hotelOps';
 
 const COLLECTION_PATH = 'guestRequests';
 const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
-const VALID_TYPES: ReadonlySet<GuestRequestType> = new Set([
-  'toallas',
-  'objeto_olvidado',
-  'queja',
-  'otro',
-]);
+const VALID_TYPES: ReadonlySet<GuestRequestType> = new Set(GUEST_REQUEST_TYPES);
 const VALID_STATUSES: ReadonlySet<GuestRequestStatus> = new Set(['pendiente', 'atendida']);
 
 export const GUEST_REQUEST_LIMITS = {
@@ -86,14 +82,13 @@ function timestampToIso(ts?: Timestamp | null): string {
   return new Date().toISOString();
 }
 
-export function subscribeToOwnerGuestRequests(
-  ownerId: string,
+export function subscribeToGuestRequests(
   onData: (requests: GuestRequest[]) => void,
   onError?: (err: Error) => void
 ): () => void {
   const q = query(
     collection(db, COLLECTION_PATH),
-    where('ownerId', '==', ownerId),
+    where('estado', 'in', ['pendiente', 'atendida']),
     limit(GUEST_REQUEST_LIMITS.maxQueryResults)
   );
 
@@ -104,6 +99,7 @@ export function subscribeToOwnerGuestRequests(
         const data = docSnap.data() as FirestoreGuestRequestDoc;
         return {
           id: docSnap.id,
+          ownerId: data.ownerId,
           roomId: data.roomId,
           tipo: data.tipo,
           descripcion: data.descripcion,

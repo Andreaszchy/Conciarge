@@ -288,7 +288,20 @@
         "tipo": {
           "type": "string",
           "description": "Category of the guest request.",
-          "enum": ["toallas", "objeto_olvidado", "queja", "otro"]
+          "enum": [
+            "toallas",
+            "ama_de_llaves",
+            "mantenimiento",
+            "cambio_habitacion",
+            "extension_estancia",
+            "late_checkout",
+            "amenidades",
+            "restaurantes",
+            "transporte_equipaje",
+            "objeto_olvidado",
+            "queja",
+            "otro"
+          ]
         },
         "descripcion": {
           "type": "string",
@@ -403,7 +416,7 @@
     },
     "/guestRequests/{requestId}": {
       "schema": { "$ref": "#/entities/GuestRequest" },
-      "description": "Operational guest requests registered, edited, attended, and deleted by authenticated hotel managers."
+      "description": "Shared operational guest requests (no PII) visible to all verified panel users; any verified user can create and toggle status, while only the creator can edit all fields or delete."
     },
     "/dailyCallItems/{callId}": {
       "schema": { "$ref": "#/entities/DailyCallItem" },
