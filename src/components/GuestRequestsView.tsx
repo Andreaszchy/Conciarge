@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   Bell,
+  Check,
   CheckCircle2,
   Clock,
   Pencil,
@@ -16,6 +17,7 @@ import { GUEST_REQUEST_LIMITS } from '../services/guestRequestService';
 import type { GuestRequest, GuestRequestStatus, GuestRequestType } from '../types/hotelOps';
 import {
   compareRoomNumbers,
+  formatRoomNumber,
   GUEST_REQUEST_TYPE_META,
   GUEST_REQUEST_TYPES,
 } from '../types/hotelOps';
@@ -62,6 +64,8 @@ export function GuestRequestsView() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [roomSearch, setRoomSearch] = useState('');
   const [selectedRoomId, setSelectedRoomId] = useState('');
+  const [roomSuggestionsOpen, setRoomSuggestionsOpen] = useState(false);
+  const [highlightedRoomIdx, setHighlightedRoomIdx] = useState(0);
   const [tipo, setTipo] = useState<GuestRequestType>('toallas');
   const [estado, setEstado] = useState<GuestRequestStatus>('pendiente');
   const [descripcion, setDescripcion] = useState('');
@@ -99,31 +103,73 @@ export function GuestRequestsView() {
     return { pendientes, atendidas, quejasPendientes, total: solicitudes.length };
   }, [solicitudes]);
 
+  const selectedRoom = selectedRoomId ? roomById.get(selectedRoomId) ?? null : null;
+
   const modalRooms = useMemo(() => {
-    const q = roomSearch.trim().toLowerCase();
-    const list = q
-      ? rooms.filter(
-          (r) =>
-            r.numero.toLowerCase().includes(q) ||
-            r.edificio.toLowerCase().includes(q) ||
-            (hotelById.get(r.hotelId)?.nombre ?? '').toLowerCase().includes(q)
-        )
-      : rooms;
-    const sorted = [...list].sort((a, b) => compareRoomNumbers(a.numero, b.numero)).slice(0, 60);
-    if (selectedRoomId && !sorted.some((r) => r.id === selectedRoomId)) {
-      const currentRoom = roomById.get(selectedRoomId);
-      if (currentRoom) {
-        return [currentRoom, ...sorted];
+    const raw = roomSearch.trim();
+    if (!raw) {
+      return [...rooms].sort((a, b) => compareRoomNumbers(a.numero, b.numero)).slice(0, 12);
+    }
+    const q = raw.toLowerCase();
+    const padded = formatRoomNumber(raw).toLowerCase();
+    const exact: typeof rooms = [];
+    const prefix: typeof rooms = [];
+    const partial: typeof rooms = [];
+    const byMeta: typeof rooms = [];
+
+    for (const r of rooms) {
+      const num = r.numero.toLowerCase();
+      if (num === q || num === padded) {
+        exact.push(r);
+      } else if (num.startsWith(q) || num.startsWith(padded)) {
+        prefix.push(r);
+      } else if (num.includes(q)) {
+        partial.push(r);
+      } else {
+        const hotelName = (hotelById.get(r.hotelId)?.nombre ?? '').toLowerCase();
+        if (
+          r.edificio.toLowerCase().includes(q) ||
+          hotelName.includes(q) ||
+          r.vista.toLowerCase().includes(q)
+        ) {
+          byMeta.push(r);
+        }
       }
     }
-    return sorted;
-  }, [rooms, roomSearch, hotelById, selectedRoomId, roomById]);
+
+    prefix.sort((a, b) => compareRoomNumbers(a.numero, b.numero));
+    partial.sort((a, b) => compareRoomNumbers(a.numero, b.numero));
+    byMeta.sort((a, b) => compareRoomNumbers(a.numero, b.numero));
+    return [...exact, ...prefix, ...partial, ...byMeta].slice(0, 12);
+  }, [rooms, roomSearch, hotelById]);
+
+  const selectRoomOption = (roomId: string) => {
+    const room = roomById.get(roomId);
+    if (!room) return;
+    setSelectedRoomId(room.id);
+    setRoomSearch(room.numero);
+    setRoomSuggestionsOpen(false);
+    setHighlightedRoomIdx(0);
+    setFormError(null);
+  };
+
+  const findExactRoomFromQuery = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const q = trimmed.toLowerCase();
+    const padded = formatRoomNumber(trimmed).toLowerCase();
+    return (
+      rooms.find((r) => r.numero.toLowerCase() === q || r.numero.toLowerCase() === padded) ?? null
+    );
+  };
 
   const openModal = () => {
     setFormError(null);
     setEditingRequestId(null);
     setRoomSearch('');
-    setSelectedRoomId(rooms[0]?.id ?? '');
+    setSelectedRoomId('');
+    setRoomSuggestionsOpen(false);
+    setHighlightedRoomIdx(0);
     setTipo('toallas');
     setEstado('pendiente');
     setDescripcion('');
@@ -131,10 +177,13 @@ export function GuestRequestsView() {
   };
 
   const openEditModal = (req: GuestRequest) => {
+    const existingRoom = roomById.get(req.roomId);
     setFormError(null);
     setEditingRequestId(req.id);
-    setRoomSearch('');
+    setRoomSearch(existingRoom?.numero ?? '');
     setSelectedRoomId(req.roomId);
+    setRoomSuggestionsOpen(false);
+    setHighlightedRoomIdx(0);
     setTipo(req.tipo);
     setEstado(req.estado);
     setDescripcion(req.descripcion);
@@ -144,8 +193,20 @@ export function GuestRequestsView() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    if (!selectedRoomId) {
-      setFormError('Selecciona una habitación.');
+
+    let resolvedRoomId = selectedRoomId;
+    if (!resolvedRoomId) {
+      const exactMatch = findExactRoomFromQuery(roomSearch);
+      if (exactMatch) {
+        resolvedRoomId = exactMatch.id;
+        setSelectedRoomId(exactMatch.id);
+        setRoomSearch(exactMatch.numero);
+      }
+    }
+
+    if (!resolvedRoomId || !roomById.has(resolvedRoomId)) {
+      setFormError('Escribe y selecciona una habitación válida de las sugerencias.');
+      setRoomSuggestionsOpen(true);
       return;
     }
     if (!descripcion.trim()) {
@@ -156,14 +217,14 @@ export function GuestRequestsView() {
     try {
       if (editingRequestId) {
         await updateGuestRequest(editingRequestId, {
-          roomId: selectedRoomId,
+          roomId: resolvedRoomId,
           tipo,
           estado,
           descripcion: descripcion.trim(),
         });
       } else {
         await createGuestRequest({
-          roomId: selectedRoomId,
+          roomId: resolvedRoomId,
           tipo,
           descripcion: descripcion.trim(),
         });
@@ -540,7 +601,7 @@ export function GuestRequestsView() {
           aria-modal="true"
           aria-labelledby="request-modal-title"
         >
-          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden">
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white border border-slate-200 rounded-2xl shadow-xl">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h3 id="request-modal-title" className="text-base font-bold text-slate-900">
                 {editingRequestId
@@ -565,26 +626,164 @@ export function GuestRequestsView() {
               )}
 
               <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700">Habitación</label>
-                <input
-                  type="text"
-                  value={roomSearch}
-                  onChange={(e) => setRoomSearch(e.target.value)}
-                  placeholder="Filtrar por número o edificio..."
-                  className="w-full h-9 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg"
-                />
-                <select
-                  value={selectedRoomId}
-                  onChange={(e) => setSelectedRoomId(e.target.value)}
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg"
-                  required
+                <label
+                  htmlFor="request-room-autocomplete"
+                  className="block text-xs font-semibold text-slate-700"
                 >
-                  {modalRooms.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      Hab. {r.numero} · {hotelById.get(r.hotelId)?.nombre ?? r.hotelId} · {r.edificio} · P{r.piso}
-                    </option>
-                  ))}
-                </select>
+                  Habitación
+                </label>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="request-room-autocomplete"
+                    type="text"
+                    autoComplete="off"
+                    role="combobox"
+                    aria-expanded={roomSuggestionsOpen}
+                    aria-controls="request-room-listbox"
+                    aria-autocomplete="list"
+                    value={roomSearch}
+                    onFocus={() => setRoomSuggestionsOpen(true)}
+                    onBlur={() => {
+                      window.setTimeout(() => setRoomSuggestionsOpen(false), 150);
+                    }}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setRoomSearch(nextVal);
+                      setRoomSuggestionsOpen(true);
+                      setHighlightedRoomIdx(0);
+                      setFormError(null);
+                      // Clear previous selection whenever text diverges from it
+                      if (selectedRoom && nextVal.trim() !== selectedRoom.numero) {
+                        setSelectedRoomId('');
+                      } else if (!nextVal.trim()) {
+                        setSelectedRoomId('');
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (!roomSuggestionsOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+                        setRoomSuggestionsOpen(true);
+                        return;
+                      }
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setHighlightedRoomIdx((idx) =>
+                          modalRooms.length === 0 ? 0 : (idx + 1) % modalRooms.length
+                        );
+                      } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setHighlightedRoomIdx((idx) =>
+                          modalRooms.length === 0
+                            ? 0
+                            : (idx - 1 + modalRooms.length) % modalRooms.length
+                        );
+                      } else if (e.key === 'Enter' && roomSuggestionsOpen && modalRooms.length > 0) {
+                        e.preventDefault();
+                        const chosen = modalRooms[highlightedRoomIdx] ?? modalRooms[0];
+                        if (chosen) selectRoomOption(chosen.id);
+                      } else if (e.key === 'Escape') {
+                        setRoomSuggestionsOpen(false);
+                      }
+                    }}
+                    placeholder="Escribe el número (ej. 1602, 416, 2058) o edificio..."
+                    className={`w-full h-10 pl-9 pr-9 text-sm bg-white border rounded-lg font-mono text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none ${
+                      selectedRoom
+                        ? 'border-teal-600 focus:border-teal-700'
+                        : 'border-slate-300 focus:border-teal-700'
+                    }`}
+                    required
+                  />
+                  {roomSearch && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRoomSearch('');
+                        setSelectedRoomId('');
+                        setHighlightedRoomIdx(0);
+                        setRoomSuggestionsOpen(true);
+                      }}
+                      aria-label="Limpiar habitación"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+
+                  {roomSuggestionsOpen && (
+                    <div
+                      id="request-room-listbox"
+                      role="listbox"
+                      aria-label="Sugerencias de habitaciones"
+                      className="absolute left-0 right-0 top-full mt-1.5 z-40 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden"
+                    >
+                      {modalRooms.length === 0 ? (
+                        <p className="px-3.5 py-3 text-xs text-slate-500">
+                          Sin habitaciones que coincidan con «{roomSearch.trim()}».
+                        </p>
+                      ) : (
+                        <ul className="max-h-56 overflow-y-auto divide-y divide-slate-100">
+                          {modalRooms.map((r, idx) => {
+                            const isSelected = r.id === selectedRoomId;
+                            const isHighlighted = idx === highlightedRoomIdx;
+                            return (
+                              <li key={r.id} role="option" aria-selected={isSelected}>
+                                <button
+                                  type="button"
+                                  onMouseDown={(e) => e.preventDefault()}
+                                  onMouseEnter={() => setHighlightedRoomIdx(idx)}
+                                  onClick={() => selectRoomOption(r.id)}
+                                  className={`w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                                    isSelected
+                                      ? 'bg-teal-50 text-teal-950'
+                                      : isHighlighted
+                                        ? 'bg-slate-50 text-slate-900'
+                                        : 'bg-white text-slate-800 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-mono text-sm font-bold tabular-nums">
+                                        {r.numero}
+                                      </span>
+                                      <span className="text-xs text-slate-600 truncate">
+                                        {hotelById.get(r.hotelId)?.nombre ?? r.hotelId} ·{' '}
+                                        {r.edificio} · Piso {r.piso}
+                                      </span>
+                                    </div>
+                                    <p className="text-[11px] text-slate-500 truncate">
+                                      Vista: {r.vista}
+                                    </p>
+                                  </div>
+                                  {isSelected && (
+                                    <Check className="w-4 h-4 text-teal-700 shrink-0" />
+                                  )}
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {selectedRoom ? (
+                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-800">
+                    <Check className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Hab. <strong className="font-mono tabular-nums">{selectedRoom.numero}</strong>{' '}
+                      · {hotelById.get(selectedRoom.hotelId)?.nombre ?? selectedRoom.hotelId} ·{' '}
+                      {selectedRoom.edificio} · Piso {selectedRoom.piso}
+                    </span>
+                  </p>
+                ) : (
+                  roomSearch.trim().length > 0 &&
+                  !roomSuggestionsOpen && (
+                    <p className="text-[11px] text-amber-700">
+                      Selecciona una habitación de la lista de sugerencias.
+                    </p>
+                  )
+                )}
               </div>
 
               <div className={editingRequestId ? 'grid grid-cols-1 sm:grid-cols-2 gap-3' : ''}>

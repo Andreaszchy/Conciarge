@@ -5,6 +5,7 @@ import {
   BarChart3,
   BedDouble,
   Bell,
+  BookOpen,
   Building2,
   ClipboardList,
   Download,
@@ -68,6 +69,7 @@ import { RoomSurveysPanel } from './components/RoomSurveysPanel';
 import { ShareSurveyModal } from './components/ShareSurveyModal';
 import { SurveyBuilderView } from './components/SurveyBuilderView';
 import { SurveysListView } from './components/SurveysListView';
+import { TutorialView } from './components/TutorialView';
 import { HotelOpsProvider } from './context/HotelOpsContext';
 
 type DashboardSection =
@@ -80,6 +82,7 @@ type DashboardSection =
   | 'restaurantes'
   | 'encuestas'
   | 'solicitudes'
+  | 'tutorial'
   | 'reportes';
 type WorkspaceTab = 'analytics' | 'responses' | 'builder' | 'surveys';
 type EncuestasMode = 'room_qr' | 'general';
@@ -632,6 +635,7 @@ function AppContent() {
     'catalogo',
     'plano',
     'solicitudes',
+    'tutorial',
   ]);
 
   const handleOpenSection = (section: DashboardSection) => {
@@ -670,6 +674,7 @@ function AppContent() {
     { id: 'restaurantes', label: 'Restaurantes', icon: UtensilsCrossed },
     { id: 'encuestas', label: 'Encuestas', icon: ClipboardList },
     { id: 'solicitudes', label: 'Solicitudes', icon: Bell },
+    { id: 'tutorial', label: 'Tutorial', icon: BookOpen },
     { id: 'reportes', label: 'Reportes', icon: BarChart3 },
   ];
 
@@ -746,6 +751,7 @@ function AppContent() {
     recepcion: 'Recepción',
     restaurantes: 'Reservaciones de Restaurantes',
     solicitudes: 'Solicitudes de Huéspedes',
+    tutorial: 'Tutorial',
     reportes: 'Reportes',
   };
 
@@ -881,6 +887,8 @@ function AppContent() {
             />
           ) : activeSection === 'solicitudes' ? (
             <GuestRequestsView />
+          ) : activeSection === 'tutorial' ? (
+            <TutorialView ownerId={user.uid} />
           ) : activeSection === 'reportes' ? (
             <ReportsView />
           ) : (
@@ -1185,7 +1193,7 @@ function AppContent() {
       {/* Mobile Bottom Navigation (enabled sections) */}
       <nav
         aria-label="Navegación operativa móvil"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-white border-t border-slate-200 grid grid-cols-4"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-white border-t border-slate-200 grid grid-cols-5"
       >
         <button
           type="button"
@@ -1237,6 +1245,19 @@ function AppContent() {
         >
           <Bell className="w-5 h-5" />
           <span>Solicitudes</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleOpenSection('tutorial')}
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[10px] font-semibold transition-colors cursor-pointer ${
+            activeSection === 'tutorial'
+              ? 'text-teal-800 bg-teal-50/50'
+              : 'text-slate-500 hover:text-slate-900'
+          }`}
+        >
+          <BookOpen className="w-5 h-5" />
+          <span>Tutorial</span>
         </button>
       </nav>
 

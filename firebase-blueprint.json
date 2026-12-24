@@ -399,6 +399,74 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "TutorialProcedure": {
+      "title": "TutorialProcedure",
+      "description": "Step-by-step operational procedure (SOP) created by panel users for later consultation in each hotel case (no PII).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the panel user who created this procedure.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "titulo": {
+          "type": "string",
+          "description": "Short descriptive title of the procedure.",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "categoria": {
+          "type": "string",
+          "description": "Operational category for filtering procedures.",
+          "enum": [
+            "recepcion",
+            "ama_de_llaves",
+            "mantenimiento",
+            "atencion_huesped",
+            "restaurantes",
+            "emergencia",
+            "sistema",
+            "otro"
+          ]
+        },
+        "resumen": {
+          "type": "string",
+          "description": "Optional brief summary explaining when to apply this procedure.",
+          "maxLength": 400
+        },
+        "pasos": {
+          "type": "array",
+          "description": "Ordered list of procedural steps (1 to 30 non-empty strings, each up to 400 characters)."
+        },
+        "notas": {
+          "type": "string",
+          "description": "Optional reminders, phone extensions, or escalation notes.",
+          "maxLength": 600
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the procedure was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the procedure was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "titulo",
+        "categoria",
+        "resumen",
+        "pasos",
+        "notas",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -421,6 +489,10 @@
     "/dailyCallItems/{callId}": {
       "schema": { "$ref": "#/entities/DailyCallItem" },
       "description": "Day-scoped call list entries created by selecting rooms on the floor plan; owned by authenticated hotel managers."
+    },
+    "/tutorialProcedures/{procedureId}": {
+      "schema": { "$ref": "#/entities/TutorialProcedure" },
+      "description": "Shared step-by-step operational procedures (no PII) readable by verified panel users; only the creator can edit or delete."
     }
   }
 }

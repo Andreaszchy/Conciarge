@@ -173,6 +173,34 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidTutorialProcedure(data) {
+      return data.keys().hasAll([
+          'ownerId', 'titulo', 'categoria', 'resumen', 'pasos', 'notas', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'titulo', 'categoria', 'resumen', 'pasos', 'notas', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.titulo is string && data.titulo.size() >= 1 && data.titulo.size() <= 140
+        && data.categoria in [
+          'recepcion',
+          'ama_de_llaves',
+          'mantenimiento',
+          'atencion_huesped',
+          'restaurantes',
+          'emergencia',
+          'sistema',
+          'otro'
+        ]
+        && data.resumen is string && data.resumen.size() <= 400
+        && data.pasos is list && data.pasos.size() >= 1 && data.pasos.size() <= 30
+        && data.pasos[0] is string && data.pasos[0].size() >= 1 && data.pasos[0].size() <= 400
+        && data.notas is string && data.notas.size() <= 600
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection: /surveys/{surveyId} ---
     match /surveys/{surveyId} {
       allow get: if isValidId(surveyId) && (
@@ -338,6 +366,46 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser()
         && isValidId(callId)
+        && isOwner(existing().ownerId);
+    }
+
+    // --- Collection: /tutorialProcedures/{procedureId} (shared SOP library, zero PII) ---
+    match /tutorialProcedures/{procedureId} {
+      allow get: if isVerifiedUser()
+        && isValidId(procedureId);
+
+      allow list: if isVerifiedUser()
+        && existing().categoria in [
+          'recepcion',
+          'ama_de_llaves',
+          'mantenimiento',
+          'atencion_huesped',
+          'restaurantes',
+          'emergencia',
+          'sistema',
+          'otro'
+        ];
+
+      allow create: if isVerifiedUser()
+        && isValidId(procedureId)
+        && isValidTutorialProcedure(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(procedureId)
+        && isValidTutorialProcedure(incoming())
+        && isOwner(existing().ownerId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'titulo', 'categoria', 'resumen', 'pasos', 'notas', 'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(procedureId)
         && isOwner(existing().ownerId);
     }
   }

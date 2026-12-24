@@ -61,14 +61,49 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+let connectionTested = false;
+
 async function testConnection() {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return;
+  }
+  if (connectionTested) {
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
+    connectionTested = true;
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    const message = error instanceof Error ? error.message : String(error);
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code)
+        : '';
+    const isNetworkOrOffline =
+      (typeof navigator !== 'undefined' && !navigator.onLine) ||
+      code === 'unavailable' ||
+      message.includes('network-request-failed');
+    if (isNetworkOrOffline) {
+      return;
     }
+    if (message.includes('the client is offline')) {
+      console.warn(
+        'No se pudo alcanzar Cloud Firestore en este momento. La aplicación continuará con conexión local hasta recuperar el acceso a la red.'
+      );
+      return;
+    }
+    connectionTested = true;
   }
 }
 
-testConnection();
+void testConnection();
+
+if (typeof window !== 'undefined') {
+  window.addEventListener(
+    'online',
+    () => {
+      void testConnection();
+    },
+    { once: true }
+  );
+}

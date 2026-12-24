@@ -5,6 +5,7 @@ import {
   BarChart3,
   BedDouble,
   Bell,
+  BookOpen,
   ClipboardList,
   Grid2x2,
   KeyRound,
@@ -26,12 +27,14 @@ export type MainDashboardSection =
   | 'restaurantes'
   | 'encuestas'
   | 'solicitudes'
+  | 'tutorial'
   | 'reportes';
 
 const ENABLED_MAIN_SECTIONS: ReadonlySet<MainDashboardSection> = new Set([
   'catalogo',
   'plano',
   'solicitudes',
+  'tutorial',
 ]);
 
 interface GeneralDashboardViewProps {
@@ -247,6 +250,14 @@ export function GeneralDashboardView({
       stat: opsLoading
         ? 'Cargando...'
         : `${summary.pendingRequests} pend. · ${summary.pendingComplaints} quejas`,
+    },
+    {
+      id: 'tutorial',
+      title: 'Tutorial',
+      description: 'Lista de procedimientos paso a paso para consultar en cada caso.',
+      icon: BookOpen,
+      iconBgClass: 'bg-teal-50 text-teal-800',
+      stat: 'Guía de procedimientos',
     },
     {
       id: 'reportes',
