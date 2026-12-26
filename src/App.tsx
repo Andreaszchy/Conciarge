@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import { onIdTokenChanged, signOut } from 'firebase/auth';
 import type { User } from 'firebase/auth';
 import {
   BarChart3,
@@ -26,7 +26,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { auth, googleProvider } from './firebase';
+import { auth } from './firebase';
 import {
   createSurvey,
   deleteResponse,
@@ -43,7 +43,6 @@ import {
 import type { SurveyDraftInput } from './services/surveyService';
 import type { OpinionAnalysis, Survey, SurveyResponseRecord, SurveyType } from './types';
 import {
-  COVER_THEMES,
   resolveHotelLocation,
   resolveSurveyType,
   SURVEY_TYPE_LABELS,
@@ -51,11 +50,13 @@ import {
 } from './types';
 import { exportSurveyToExcel } from './utils/excelExport';
 import { AnalyticsView } from './components/AnalyticsView';
+import { AuthScreen, VerifyEmailScreen } from './components/AuthScreen';
 import { FloorPlanView } from './components/FloorPlanView';
 import { GeneralDashboardView } from './components/GeneralDashboardView';
 import { GuestRequestsView } from './components/GuestRequestsView';
 import { GuestSurveyView } from './components/GuestSurveyView';
 import { HousekeepingView } from './components/HousekeepingView';
+import { LinkPasswordModal } from './components/LinkPasswordModal';
 import { MaintenanceView } from './components/MaintenanceView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -120,9 +121,8 @@ function AppContent() {
 
   // Hotel manager auth state
   const [user, setUser] = useState<User | null>(null);
+  const [emailVerified, setEmailVerified] = useState(false);
   const [authReady, setAuthReady] = useState(false);
-  const [authError, setAuthError] = useState('');
-  const [signingIn, setSigningIn] = useState(false);
 
   // Workspace data
   const [surveys, setSurveys] = useState<Survey[]>([]);
@@ -145,11 +145,13 @@ function AppContent() {
   const [pendingShareSurveyId, setPendingShareSurveyId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [seedingSample, setSeedingSample] = useState(false);
+  const [hasPasswordProvider, setHasPasswordProvider] = useState(true);
+  const [linkPasswordOpen, setLinkPasswordOpen] = useState(false);
+  const [passwordBannerDismissed, setPasswordBannerDismissed] = useState(false);
 
   // AI analysis execution state
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisError, setAnalysisError] = useState('');
-  const [heroImgError, setHeroImgError] = useState(false);
 
   // 1. Load public survey if URL has ?encuesta=<id>
   useEffect(() => {
@@ -177,16 +179,20 @@ function AppContent() {
   // 2. Listen to Firebase Auth state (only needed for hotel management workspace)
   useEffect(() => {
     if (publicSurveyId || publicRoomSurveyId || publicRestaurantBooking) return;
-    const unsub = onAuthStateChanged(auth, (currentUser) => {
+    const unsub = onIdTokenChanged(auth, (currentUser) => {
       setUser(currentUser);
+      setEmailVerified(Boolean(currentUser?.emailVerified));
+      setHasPasswordProvider(
+        currentUser ? currentUser.providerData.some((p) => p.providerId === 'password') : true
+      );
       setAuthReady(true);
     });
     return unsub;
   }, [publicSurveyId, publicRoomSurveyId, publicRestaurantBooking]);
 
-  // 3. Subscribe to hotel manager's surveys once authenticated
+  // 3. Subscribe to hotel manager's surveys once authenticated and verified
   useEffect(() => {
-    if (publicSurveyId || !authReady || !user) {
+    if (publicSurveyId || !authReady || !user || !emailVerified) {
       setSurveys([]);
       return;
     }
@@ -206,11 +212,11 @@ function AppContent() {
       }
     );
     return unsub;
-  }, [publicSurveyId, authReady, user]);
+  }, [publicSurveyId, authReady, user, emailVerified]);
 
   // 4. Subscribe to responses & analyses for the active survey
   useEffect(() => {
-    if (!user || !selectedSurveyId) {
+    if (!user || !emailVerified || !selectedSurveyId) {
       setResponses([]);
       setAnalyses([]);
       return;
@@ -222,7 +228,7 @@ function AppContent() {
       unsubResp();
       unsubAnl();
     };
-  }, [user, selectedSurveyId]);
+  }, [user, emailVerified, selectedSurveyId]);
 
   const activeSurvey = useMemo(
     () => surveys.find((s) => s.id === selectedSurveyId) ?? null,
@@ -292,24 +298,10 @@ function AppContent() {
 
   const latestAnalysis = analyses[0] ?? null;
 
-  const handleGoogleSignIn = async () => {
-    setAuthError('');
-    setSigningIn(true);
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (!msg.includes('popup-closed-by-user')) {
-        setAuthError('No se pudo iniciar sesión con Google. Inténtalo de nuevo.');
-      }
-    } finally {
-      setSigningIn(false);
-    }
-  };
-
   const handleSignOut = async () => {
     await signOut(auth);
     setSelectedSurveyId(null);
+    setEmailVerified(false);
     setSurveys([]);
     setResponses([]);
     setAnalyses([]);
@@ -463,155 +455,35 @@ function AppContent() {
     );
   }
 
-  // --- MODE 3: Hotel Manager Welcome & Sign-In Screen ---
+  // --- MODE 3: Minimal Login / Register / Reset Screen ---
   if (!user) {
     return (
-      <div className="min-h-screen bg-white text-slate-900 flex flex-col">
-        {/* Strict 3-zone Top Bar Contract */}
-        <header className="w-full border-b border-slate-200 bg-white">
-          <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
-            <a
-              href="/"
-              className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
-            >
-              CID
-            </a>
-            <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600">
-              <a
-                href="#flujo"
-                className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
-              >
-                Cómo funciona
-              </a>
-              <a
-                href="#capacidades"
-                className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
-              >
-                Excel e IA
-              </a>
-              <a
-                href="#privacidad"
-                className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
-              >
-                Sin registro
-              </a>
-            </nav>
-            <div className="flex items-center gap-2 shrink-0">
-              <PWAInstallButton />
-              <button
-                type="button"
-                onClick={handleGoogleSignIn}
-                disabled={signingIn}
-                className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {signingIn ? 'Conectando...' : 'Acceder al panel'}
-              </button>
-            </div>
-          </div>
-        </header>
+      <>
+        <AuthScreen
+          onAuthChange={(signedInUser) => {
+            setUser(signedInUser);
+            setEmailVerified(Boolean(signedInUser?.emailVerified));
+          }}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
 
-        {/* Hero 2-Column Balanced Split */}
-        <main className="flex-1">
-          <section className="max-w-7xl mx-auto px-6 py-12 lg:py-20">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
-              <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
-                <p className="text-xs font-semibold text-teal-800">
-                  Gestión de experiencia del huésped · Hoteles y alojamientos
-                </p>
-                <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-slate-900 leading-[1.12]">
-                  Encuestas hoteleras sin fricción, Excel al instante y análisis automático.
-                </h1>
-                <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-                  Crea encuestas personalizadas en minutos y compártelas mediante enlace directo o
-                  código QR. Tus huéspedes responden desde el móvil sin registrarse, mientras el
-                  panel analiza automáticamente cada opinión y prepara informes listos para Excel.
-                </p>
-
-                {authError && (
-                  <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-2.5">
-                    {authError}
-                  </p>
-                )}
-
-                <div className="pt-2 flex flex-wrap items-center gap-4">
-                  <button
-                    type="button"
-                    onClick={handleGoogleSignIn}
-                    disabled={signingIn}
-                    className="inline-flex items-center justify-center gap-2.5 px-6 py-3.5 text-sm font-semibold text-white bg-slate-900 rounded-xl hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
-                  >
-                    {signingIn ? 'Iniciando sesión...' : 'Comenzar con Google'}
-                  </button>
-                  <span className="text-xs text-slate-500">
-                    Solo el hotel inicia sesión · Los huéspedes responden sin cuenta
-                  </span>
-                </div>
-              </div>
-
-              <div className="lg:col-span-6 min-h-[320px] lg:min-h-[460px] rounded-2xl overflow-hidden border border-slate-200 bg-slate-100">
-                {!heroImgError ? (
-                  <img
-                    src={COVER_THEMES.lobby.imageUrl}
-                    alt="Vestíbulo luminoso de hotel boutique mediterráneo"
-                    referrerPolicy="no-referrer"
-                    onError={() => setHeroImgError(true)}
-                    className="w-full h-full lg:h-full object-cover"
-                  />
-                ) : (
-                  <div className="w-full h-full bg-gradient-to-br from-slate-800 to-teal-900 flex items-center justify-center">
-                    <Building2 className="w-16 h-16 text-white/30" />
-                  </div>
-                )}
-              </div>
-            </div>
-          </section>
-
-          {/* 3-Column Feature Strip below hero */}
-          <section id="capacidades" className="border-t border-slate-200 bg-slate-50">
-            <div className="max-w-7xl mx-auto px-6 py-14 grid grid-cols-1 md:grid-cols-3 gap-8">
-              <div id="privacidad" className="space-y-2">
-                <p className="font-mono text-xs font-semibold text-teal-800">01. Respuesta fluida</p>
-                <h2 className="text-base font-bold text-slate-900">
-                  Online sin registro obligatorio
-                </h2>
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  Cada encuesta genera una URL única y un código QR descargable. Los huéspedes
-                  contestan en menos de dos minutos de forma anónima o dejando sus datos de manera
-                  opcional.
-                </p>
-              </div>
-              <div id="flujo" className="space-y-2">
-                <p className="font-mono text-xs font-semibold text-teal-800">
-                  02. Inteligencia aplicada
-                </p>
-                <h2 className="text-base font-bold text-slate-900">
-                  Análisis automático de opiniones
-                </h2>
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  Clasifica el sentimiento de cada comentario, agrupa fortalezas, señala mejoras por
-                  departamento hotelero y redacta un plan de acción ejecutivo.
-                </p>
-              </div>
-              <div className="space-y-2">
-                <p className="font-mono text-xs font-semibold text-teal-800">
-                  03. Reporte operativo
-                </p>
-                <h2 className="text-base font-bold text-slate-900">
-                  Exportación multi-hoja a Excel
-                </h2>
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  Descarga un libro .xlsx estructurado con todas las respuestas detalladas, cálculo
-                  de NPS y medias por área, además del resumen del análisis automático.
-                </p>
-              </div>
-            </div>
-          </section>
-        </main>
-
-        <footer className="border-t border-slate-200 py-5 px-6 text-center text-xs text-slate-500">
-          CID · Plataforma de satisfacción para hoteles
-        </footer>
-      </div>
+  // --- MODE 3B: Email Verification Gate (keeps shared Firestore rules strict) ---
+  if (!emailVerified) {
+    return (
+      <>
+        <VerifyEmailScreen
+          user={user}
+          onVerified={(verifiedUser) => {
+            setUser(verifiedUser);
+            setEmailVerified(true);
+          }}
+          onSignOut={() => void handleSignOut()}
+        />
+        <OfflineIndicator />
+      </>
     );
   }
 
@@ -722,6 +594,19 @@ function AppContent() {
       {/* Account Footer */}
       <div className="p-4 border-t border-slate-200 space-y-3">
         <PWAInstallButton variant="sidebar" />
+        {!hasPasswordProvider && user.email && (
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setLinkPasswordOpen(true);
+            }}
+            className="w-full flex items-center gap-2 px-3 py-2 rounded-lg border border-teal-200 bg-teal-50 text-xs font-semibold text-teal-900 hover:bg-teal-100 transition-colors cursor-pointer"
+          >
+            <KeyRound className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Crear contraseña / PIN</span>
+          </button>
+        )}
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <p className="text-xs font-semibold text-slate-900 truncate">
@@ -865,12 +750,46 @@ function AppContent() {
         {/* Viewport Body */}
         <main className="flex-1 min-w-0 p-4 pb-24 sm:p-8 sm:pb-24 lg:pb-8 max-w-[1440px] w-full mx-auto">
           {activeSection === 'home' ? (
-            <GeneralDashboardView
-              userName={user.displayName}
-              surveys={surveys}
-              loading={surveysLoading}
-              onOpenSection={(sec) => handleOpenSection(sec)}
-            />
+            <div className="space-y-6">
+              {!hasPasswordProvider && user.email && !passwordBannerDismissed && (
+                <div
+                  role="region"
+                  aria-label="Configurar contraseña de acceso"
+                  className="bg-teal-50 border border-teal-200 rounded-2xl px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="flex items-start gap-2.5 text-xs text-teal-950">
+                    <KeyRound className="w-4 h-4 text-teal-800 shrink-0 mt-0.5" />
+                    <span>
+                      Tu cuenta todavía no tiene contraseña ni PIN propio. Créalo ahora para seguir
+                      entrando con tu correo sin usar Google y conservar todos tus datos.
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setLinkPasswordOpen(true)}
+                      className="px-3.5 py-2 text-xs font-semibold text-white bg-teal-800 rounded-lg hover:bg-teal-900 transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      Crear contraseña
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPasswordBannerDismissed(true)}
+                      aria-label="Ocultar aviso"
+                      className="p-1.5 text-teal-700 hover:text-teal-950 rounded-lg cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+              <GeneralDashboardView
+                userName={user.displayName}
+                surveys={surveys}
+                loading={surveysLoading}
+                onOpenSection={(sec) => handleOpenSection(sec)}
+              />
+            </div>
           ) : activeSection === 'catalogo' ? (
             <RoomCatalogView />
           ) : activeSection === 'housekeeping' ? (
@@ -1270,6 +1189,19 @@ function AppContent() {
           survey={shareModalSurvey}
           onClose={() => setShareModalSurvey(null)}
           onOpenGuestPreview={(s) => setPreviewSurvey(s)}
+        />
+      )}
+
+      {/* Link Password / PIN Modal for existing Google-authenticated sessions */}
+      {linkPasswordOpen && (
+        <LinkPasswordModal
+          user={user}
+          onClose={() => setLinkPasswordOpen(false)}
+          onLinked={(updatedUser) => {
+            setUser(updatedUser);
+            setHasPasswordProvider(true);
+            setPasswordBannerDismissed(true);
+          }}
         />
       )}
     </div>

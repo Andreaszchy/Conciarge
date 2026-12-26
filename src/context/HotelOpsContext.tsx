@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import { onIdTokenChanged, type User } from 'firebase/auth';
 import { auth } from '../firebase';
 import {
   createGuestRequestDoc,
@@ -187,7 +187,7 @@ export function HotelOpsProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
+    const unsub = onIdTokenChanged(auth, (user) => {
       setAuthUser(user);
       setAuthReady(true);
     });
@@ -195,9 +195,10 @@ export function HotelOpsProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const authUid = authUser?.uid ?? null;
+  const authEmailVerified = Boolean(authUser?.emailVerified);
   useEffect(() => {
     if (!authReady) return;
-    if (!authUid) {
+    if (!authUid || !authEmailVerified) {
       hasRemoteGuestRequestsRef.current = false;
       setSolicitudes([]);
       return;
@@ -215,7 +216,7 @@ export function HotelOpsProvider({ children }: { children: React.ReactNode }) {
     return () => {
       unsub();
     };
-  }, [authReady, authUid]);
+  }, [authReady, authUid, authEmailVerified]);
 
   const loadSnapshot = useCallback(async () => {
     setLoading(true);

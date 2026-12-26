@@ -47,6 +47,19 @@ const PREFERRED_VIEW_ORDER: Record<string, string[]> = {
 type PlanDisplayMode = 'elevation' | 'floor';
 type CallListFilter = 'todas' | DailyCallStatus;
 
+interface CallAreaGroup {
+  id: string;
+  hotelLabel: string;
+  label: string;
+  items: DailyCallItem[];
+  pendingCount: number;
+  orderIndex: number;
+}
+
+const FLOOR_PLAN_SECTION_ORDER = new Map<string, number>(
+  FLOOR_PLAN_SECTIONS.map((sec, idx) => [sec.id, idx])
+);
+
 function countSectionRooms(section: FloorPlanSection): number {
   let count = 0;
   for (const wing of section.wings) {
@@ -178,6 +191,36 @@ export function FloorPlanView({
     if (callListFilter === 'todas') return dailyCalls;
     return dailyCalls.filter((c) => c.estado === callListFilter);
   }, [dailyCalls, callListFilter]);
+
+  const callsByArea = useMemo<CallAreaGroup[]>(() => {
+    const groups = new Map<string, CallAreaGroup>();
+    for (const item of filteredCalls) {
+      const section = findRoomSection(item.roomNumber);
+      const groupId = section ? section.id : 'otras';
+      let group = groups.get(groupId);
+      if (!group) {
+        group = {
+          id: groupId,
+          hotelLabel: section ? (section.hotelId === 'castilla' ? 'Castilla' : 'Moro') : 'Otro',
+          label: section ? section.title : 'Otras habitaciones',
+          items: [],
+          pendingCount: 0,
+          orderIndex: section ? (FLOOR_PLAN_SECTION_ORDER.get(section.id) ?? 999) : 1000,
+        };
+        groups.set(groupId, group);
+      }
+      group.items.push(item);
+      if (item.estado === 'pendiente') {
+        group.pendingCount += 1;
+      }
+    }
+
+    const sortedGroups = Array.from(groups.values()).sort((a, b) => a.orderIndex - b.orderIndex);
+    for (const group of sortedGroups) {
+      group.items.sort((a, b) => compareRoomNumbers(a.roomNumber, b.roomNumber));
+    }
+    return sortedGroups;
+  }, [filteredCalls]);
 
   // Floor plan navigation state
   const [selectedHotelId, setSelectedHotelId] = useState<string>('castilla');
@@ -445,8 +488,10 @@ export function FloorPlanView({
   };
 
   const handleCopyNumbers = async () => {
-    const listToCopy = filteredCalls.map((c) => c.roomNumber).join(', ');
-    if (!listToCopy) return;
+    if (callsByArea.length === 0) return;
+    const listToCopy = callsByArea
+      .map((group) => `${group.label}: ${group.items.map((c) => c.roomNumber).join(', ')}`)
+      .join('\n');
     try {
       await navigator.clipboard.writeText(listToCopy);
       setCopiedNumbers(true);
@@ -748,12 +793,40 @@ export function FloorPlanView({
                   No hay habitaciones en este filtro.
                 </p>
               ) : (
-                <ul className="divide-y divide-slate-100 max-h-96 overflow-y-auto">
-                  {filteredCalls.map((item) => {
-                    const roomObj = roomById.get(item.roomId) ?? null;
-                    const hotelName = roomObj
-                      ? hotelById.get(roomObj.hotelId)?.nombre ?? roomObj.hotelId
-                      : '';
+                <div className="max-h-[28rem] overflow-y-auto divide-y divide-slate-200">
+                  {callsByArea.map((group) => (
+                    <div key={group.id}>
+                      <div className="sticky top-0 z-10 px-3.5 sm:px-5 py-2 bg-slate-100/95 backdrop-blur-xs border-b border-slate-200 flex items-center justify-between gap-2 min-w-0">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide shrink-0 ${
+                              group.hotelLabel === 'Castilla'
+                                ? 'bg-sky-100 text-sky-900'
+                                : group.hotelLabel === 'Moro'
+                                  ? 'bg-teal-100 text-teal-900'
+                                  : 'bg-slate-200 text-slate-700'
+                            }`}
+                          >
+                            {group.hotelLabel}
+                          </span>
+                          <span className="text-xs font-bold text-slate-800 truncate">
+                            {group.label}
+                          </span>
+                        </div>
+                        <span className="font-mono text-[11px] tabular-nums text-slate-500 shrink-0 whitespace-nowrap">
+                          {group.items.length} hab.
+                          {callListFilter === 'todas' && group.pendingCount > 0
+                            ? ` · ${group.pendingCount} pend.`
+                            : ''}
+                        </span>
+                      </div>
+
+                      <ul className="divide-y divide-slate-100">
+                        {group.items.map((item) => {
+                          const roomObj = roomById.get(item.roomId) ?? null;
+                          const hotelName = roomObj
+                            ? hotelById.get(roomObj.hotelId)?.nombre ?? roomObj.hotelId
+                            : '';
                     const isEditing = editingDraft?.id === item.id;
 
                     if (isEditing && editingDraft) {
@@ -1007,7 +1080,10 @@ export function FloorPlanView({
                       </li>
                     );
                   })}
-                </ul>
+                      </ul>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           )}
